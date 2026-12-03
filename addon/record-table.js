@@ -556,7 +556,7 @@ export class TableModel {
     this.rows = [];
     this.scrolledHeight = 0;
     this.scrolledWidth = 0;
-    this.editedRows = new Map();//idx to {cellidx: {dataEditValue:}, cellIdx2: {dataEditValue:}}
+    this.editedRows = new Map();//data.table row (array, stable across sort) to {cellidx: {dataEditValue:}, cellIdx2: {dataEditValue:}}
     this.state = {
       skipRecalculate: true
     };
@@ -643,9 +643,10 @@ export class TableModel {
   }
   doSaveAll(){
     let cnt = this.editedRows.size;
-    this.editedRows.forEach((cellMap, rowIdx) => {
+    this.editedRows.forEach((cellMap, tableRow) => {
       cnt--;
       let record = {};
+      // Rows are keyed by reference (stable across sort): never go through a position index here
       if (!cellMap.values().some(cell => (cell.dataEditValue != null))) {
         if (cnt == 0) {
           this.didUpdate();
@@ -659,18 +660,18 @@ export class TableModel {
       });
       if (this.options.localEditOnly) {
         // Do not PATCH the records, just keep the edited values in the local grid (and in the underlying data, e.g. for import).
-        let row = this.rows.find(r => r.idx == rowIdx);
+        let row = this.rows.find(r => r.ref === tableRow);
         if (row) {
           row.cells.filter(c => c.dataEditValue !== null).forEach(c => {
             c.label = c.dataEditValue;
-            this.writeEditedValueToData(rowIdx, c.idx, c.dataEditValue);
+            this.writeEditedValueToData(tableRow, c.idx, c.dataEditValue);
             c.dataEditValue = null;
             c.isEditing = false;
           });
         }
         cellMap.forEach((cell, cellIdx) => {
           cell.label = cell.dataEditValue;
-          this.writeEditedValueToData(rowIdx, cellIdx, cell.dataEditValue);
+          this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
           cell.dataEditValue = null;
           cell.isEditing = false;
         });
@@ -680,21 +681,22 @@ export class TableModel {
         return;
       }
       let recordUrl;
-      let firstCell = this.data.table[rowIdx][0];
+      let firstCell = tableRow[0];
       if (typeof firstCell == "object" && firstCell != null && firstCell.attributes && firstCell.attributes.url) {
         recordUrl = firstCell.attributes.url;
       }
       sfConn.rest(recordUrl, {method: "PATCH", body: record, headers: this.headerCallout}).then(() => {
-        let row = this.rows.find(r => r.idx == rowIdx);
-        row.cells.filter(c => c.dataEditValue !== null).forEach(c => {
+        // Resolved at callback time: the grid may have been sorted or scrolled during the PATCH
+        let row = this.rows.find(r => r.ref === tableRow);
+        row?.cells.filter(c => c.dataEditValue !== null).forEach(c => {
           c.label = c.dataEditValue;
-          this.writeEditedValueToData(rowIdx, c.idx, c.dataEditValue);
+          this.writeEditedValueToData(tableRow, c.idx, c.dataEditValue);
           c.dataEditValue = null;
           c.isEditing = false;
         });
         cellMap.forEach((cell, cellIdx) => {
           cell.label = cell.dataEditValue;
-          this.writeEditedValueToData(rowIdx, cellIdx, cell.dataEditValue);
+          this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
           cell.dataEditValue = null;
           cell.isEditing = false;
         });
@@ -747,9 +749,9 @@ export class TableModel {
       record[this.data.table[0][c.idx]] = c.dataEditValue;
     });
     let recordUrl;
-    let firstCell = this.data.table[row.idx][0];
+    let firstCell = row.ref[0];
     let idFieldIdx = this.data.table[0].indexOf("Id");
-    let recordId = this.data.table[row.idx][idFieldIdx];
+    let recordId = row.ref[idFieldIdx];
     let toolingUrl = (this.data.isTooling ? "tooling/" : "");
     if (typeof firstCell == "object" && firstCell != null && firstCell.attributes && firstCell.attributes.type) {
       //recordUrl = firstCell.attributes.url; wrong on entityDfinition
@@ -777,9 +779,9 @@ export class TableModel {
   }
   // Write the edited value back into the underlying data (not just the rendered cell), so it
   // survives re-rendering (e.g. scrolling) and is picked up by callers reading the raw table (e.g. import).
-  writeEditedValueToData(rowIdx, cellIdx, value) {
-    if (this.data && this.data.table && this.data.table[rowIdx]) {
-      this.data.table[rowIdx][cellIdx] = value;
+  writeEditedValueToData(tableRow, cellIdx, value) {
+    if (tableRow) {
+      tableRow[cellIdx] = value;
     }
   }
   endEdit(rowId) {
@@ -789,14 +791,14 @@ export class TableModel {
     }
     row.cells.filter(c => c.dataEditValue !== undefined).forEach(c => {
       c.label = c.dataEditValue;
-      this.writeEditedValueToData(row.idx, c.idx, c.dataEditValue);
+      this.writeEditedValueToData(row.ref, c.idx, c.dataEditValue);
       c.dataEditValue = undefined;
       c.isEditing = false;
     });
-    this.editedRows.get(row.idx).forEach((cell, cellIdx) => {
+    this.editedRows.get(row.ref).forEach((cell, cellIdx) => {
       if (cell.dataEditValue != null) {
         cell.label = cell.dataEditValue;
-        this.writeEditedValueToData(row.idx, cellIdx, cell.dataEditValue);
+        this.writeEditedValueToData(row.ref, cellIdx, cell.dataEditValue);
         cell.dataEditValue = null;
         cell.isEditing = false;
       }
@@ -809,7 +811,7 @@ export class TableModel {
     let cell = row.cells[cellId];
     cell.dataEditValue = null;
     cell.isEditing = false;
-    let rowEditedCells = this.editedRows.get(row.idx);
+    let rowEditedCells = this.editedRows.get(row.ref);
     if (rowEditedCells){
       let c = rowEditedCells.get(cell.idx);
       c.dataEditValue = null;
@@ -823,10 +825,10 @@ export class TableModel {
     let cell = row.cells[cellId];
     cell.dataEditValue = newValue;
     cell.isEditing = true;
-    let rowEditedCells = this.editedRows.get(row.idx);
+    let rowEditedCells = this.editedRows.get(row.ref);
     if (!rowEditedCells){
       rowEditedCells = new Map();
-      this.editedRows.set(row.idx, rowEditedCells);
+      this.editedRows.set(row.ref, rowEditedCells);
     }
     let c = rowEditedCells.get(cell.idx);
     if (!c){
@@ -838,10 +840,10 @@ export class TableModel {
   }
   editRow(rowId) {
     let row = this.rows[rowId];
-    let rowEditedCells = this.editedRows.get(row.idx);
+    let rowEditedCells = this.editedRows.get(row.ref);
     if (!rowEditedCells){
       rowEditedCells = new Map();
-      this.editedRows.set(row.idx, rowEditedCells);
+      this.editedRows.set(row.ref, rowEditedCells);
     }
     for (let cellId = 0; cellId < row.cells.length; cellId++) {
       let cell = row.cells[cellId];
@@ -866,7 +868,7 @@ export class TableModel {
       if (this.header[cell.id].name && this.header[cell.id].name.includes(".")){
         continue;
       }
-      let tableRow = this.data.table[row.idx];
+      let tableRow = row.ref;
       let objectCell = tableRow && tableRow.length ? tableRow[0] : null;
       if (objectCell && objectCell.attributes && objectCell.attributes.type) {
         let {sobjectStatus, sobjectDescribe} = this.data.describeInfo.describeSobject(this.data.isTooling, objectCell.attributes.type);
@@ -912,7 +914,7 @@ export class TableModel {
     if (this.header[cell.id].name && this.header[cell.id].name.includes(".")){
       return;
     }
-    let tableRow = this.data.table[row.idx];
+    let tableRow = row.ref;
     let objectCell = tableRow && tableRow.length ? tableRow[0] : null;
     if (objectCell && objectCell.attributes && objectCell.attributes.type) {
       let {sobjectStatus, sobjectDescribe} = this.data.describeInfo.describeSobject(this.data.isTooling, objectCell.attributes.type);
@@ -930,10 +932,10 @@ export class TableModel {
 
     cell.dataEditValue = cell.label;
     cell.isEditing = true;
-    let rowEditedCells = this.editedRows.get(row.idx);
+    let rowEditedCells = this.editedRows.get(row.ref);
     if (!rowEditedCells){
       rowEditedCells = new Map();
-      this.editedRows.set(row.idx, rowEditedCells);
+      this.editedRows.set(row.ref, rowEditedCells);
     }
     let c = rowEditedCells.get(cell.idx);
     if (!c){
@@ -1025,7 +1027,7 @@ export class TableModel {
 
       let row = this.data.table[r];
       let dataRow = {cells: []};
-      let editedRow = this.editedRows.get(r);
+      let editedRow = this.editedRows.get(row);
       for (let c = this.firstColIdx; c < this.lastColIdx; c++) {
         if (this.colVisible[c] == 0) {
           continue;
@@ -1080,7 +1082,8 @@ export class TableModel {
         dataRow.cells.push(dataCell);
       }
       dataRow.id = this.rows.length;
-      dataRow.idx = r;
+      dataRow.idx = r; // position, for layout only: changes on sort
+      dataRow.ref = row; // data.table row, stable identity for per-record state (edits)
       this.rows.push(dataRow);
     }
     this.didUpdate(() => this.recalculate());
@@ -1188,10 +1191,10 @@ export class TableModel {
       return;
     }
     cell.showMenu = !cell.showMenu;
-    let editedRow = this.editedRows.get(row.idx);
+    let editedRow = this.editedRows.get(row.ref);
     if (editedRow == null) {
       editedRow = new Map();
-      this.editedRows.set(row.idx, editedRow);
+      this.editedRows.set(row.ref, editedRow);
     }
     let editedCell = editedRow.get(cell.idx);
     if (editedCell == null) {
@@ -1290,9 +1293,8 @@ class ScrollTableCell extends React.Component {
   constructor(props) {
     super(props);
     this.model = props.model;
-    this.cell = props.cell;
+    // row and cell are read from this.props: React reuses this instance by position, so a sort or filter changes them
     this.colWidth = props.colWidth;
-    this.row = props.row;
     this.previousCell = props.previousCell;
     this.onTryEdit = this.onTryEdit.bind(this);
     this.onClick = this.onClick.bind(this);
@@ -1322,7 +1324,7 @@ class ScrollTableCell extends React.Component {
     // single-click copy so double-clicking to edit never copies first.
     clearTimeout(this.clickTimeoutId);
     let {model} = this.props;
-    model.editCell(this.row.id, this.cell.id);
+    model.editCell(this.props.row.id, this.props.cell.id);
   }
   getCellText() {
     let text = this.props.cell.label?.toString();
@@ -1350,7 +1352,7 @@ class ScrollTableCell extends React.Component {
   onEditRecord(e) {
     e.preventDefault();
     let {model} = this.props;
-    model.editRow(this.row.id);
+    model.editRow(this.props.row.id);
   }
   componentDidMount() {
 
@@ -1358,15 +1360,15 @@ class ScrollTableCell extends React.Component {
 
   abordJob(e){
     e.preventDefault();
-    let script = "System.abortJob('" + this.cell.recordId + "');";
+    let script = "System.abortJob('" + this.props.cell.recordId + "');";
     sfConn.rest("/services/data/v" + apiVersion + "/tooling/executeAnonymous/?anonymousBody=" + encodeURIComponent(script), {})
       .catch(error => { console.error(error); });
   }
   downloadFile(e){
     e.preventDefault();
-    sfConn.rest(this.cell.recordId, {responseType: "text/csv"}).then(data => {
+    sfConn.rest(this.props.cell.recordId, {responseType: "text/csv"}).then(data => {
       let downloadLink = document.createElement("a");
-      downloadLink.download = this.cell.recordId.split("/")[6];
+      downloadLink.download = this.props.cell.recordId.split("/")[6];
       let BOM = "\uFEFF";
       let bb = new Blob([BOM, data], {type: "text/csv;charset=utf-8"});
       downloadLink.href = window.URL.createObjectURL(bb);
@@ -1375,12 +1377,12 @@ class ScrollTableCell extends React.Component {
   }
   async copyToClipboard(e){
     e.preventDefault();
-    await navigator.clipboard.writeText(this.cell.recordId);
-    this.model.toggleMenu(this.row.id, this.cell.id);
+    await navigator.clipboard.writeText(this.props.cell.recordId);
+    this.model.toggleMenu(this.props.row.id, this.props.cell.id);
   }
   onClick(e) {
     e.preventDefault();
-    this.model.toggleMenu(this.row.id, this.cell.id);
+    this.model.toggleMenu(this.props.row.id, this.props.cell.id);
   }
   onFocus() {
     let {model} = this.props;
@@ -1463,7 +1465,7 @@ class ScrollTableCell extends React.Component {
   onCancelEdit(e) {
     e.preventDefault();
     let {model} = this.props;
-    model.cancelEditCell(this.row.id, this.cell.id);
+    model.cancelEditCell(this.props.row.id, this.props.cell.id);
   }
   render() {
     let {cell, rowHeight, colWidth, previousCell, row, model} = this.props;
@@ -1544,18 +1546,17 @@ class ScrollTableRow extends React.Component {
   constructor(props) {
     super(props);
     this.model = props.model;
-    this.row = props.row;
     this.previousRow = props.previousRow;
     this.onDoSave = this.onDoSave.bind(this);
     this.onDoApplyAll = this.onDoApplyAll.bind(this);
   }
   onDoSave(){
     let {model} = this.props;
-    model.doSave(this.row.id);
+    model.doSave(this.props.row.id);
   }
   onDoApplyAll(){
     let {model} = this.props;
-    model.doApplyAll(this.row.id);
+    model.doApplyAll(this.props.row.id);
   }
   render() {
     let {model, row, rowHeight, previousRow} = this.props;
