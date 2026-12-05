@@ -9,7 +9,9 @@ function isInsideUnclosedQuote(text, pos, quoteChar) {
   let lineStart = text.lastIndexOf("\n", pos - 1) + 1;
   let count = 0;
   for (let i = lineStart; i < pos; i++) {
-    if (text[i] === quoteChar && text[i - 1] !== "\\") {
+    if (text[i] === "\\") {
+      i++; // skip the escaped character, so \\ does not escape the following quote
+    } else if (text[i] === quoteChar) {
       count++;
     }
   }
@@ -23,7 +25,9 @@ function buildTokenRegex({keywordColor, keywordCaseSensitive, stringDelimiter, e
   let escapedDelimiter = stringDelimiter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   let specialTokens = enableComments ? ["\\/\\/", "\\/\\*"] : [];
   specialTokens.push(escapedDelimiter, "{", "\\[", "\\(", "}", "\\]", "\\)");
-  return new RegExp("\\b(" + keywords.join("|") + ")\\b|(" + specialTokens.join("|") + ")", "g" + (keywordCaseSensitive ? "" : "i"));
+  // an empty keyword group would match the empty string and loop forever in tokenizeCode
+  let keywordPart = keywords.length ? "\\b(" + keywords.join("|") + ")\\b|" : "";
+  return new RegExp(keywordPart + "(" + specialTokens.join("|") + ")", "g" + (keywordCaseSensitive ? "" : "i"));
 }
 
 // Resolves a match of the token regex into the highlighted text and its color: strings and comments
@@ -56,7 +60,9 @@ function readToken(match, src, ctx) {
     ctx.bracketIndex--;
     return {sentence: token, color: colorBrackets[ctx.bracketIndex % 3]};
   }
-  return {sentence: match[1], color: ctx.keywordColor.get(match[1].toLowerCase())};
+  // case-sensitive grammars (e.g. GraphQL totalCount) keep their keys as-is in the map
+  let keyword = ctx.keywordCaseSensitive ? match[1] : match[1].toLowerCase();
+  return {sentence: match[1], color: ctx.keywordColor.get(keyword)};
 }
 
 /**
@@ -65,7 +71,7 @@ function readToken(match, src, ctx) {
  * @returns {Array<{value: string, color: string}>}
  */
 export function tokenizeCode(src, {keywordColor, keywordCaseSensitive = false, stringDelimiter = "'", enableComments = true}, maxSegments = Infinity) {
-  let ctx = {keywordColor, stringDelimiter, enableComments, bracketIndex: 0};
+  let ctx = {keywordColor, keywordCaseSensitive, stringDelimiter, enableComments, bracketIndex: 0};
   let regex = buildTokenRegex({keywordColor, keywordCaseSensitive, stringDelimiter, enableComments});
   let segments = [];
   let pos = 0;
@@ -210,7 +216,7 @@ export class Editor extends React.Component {
       editorInput.focus();
     }
     let recalculateHeight = model.recalculateSize.bind(model);
-    const ro = new ResizeObserver(() => {
+    const ro = this.resizeObserver = new ResizeObserver(() => {
       editorInput.getBoundingClientRect().height;
       editorMirror.style.height = `${editorInput.getBoundingClientRect().height}px`;
       editorMirror.style.width = `${editorInput.getBoundingClientRect().width}px`;
@@ -236,6 +242,7 @@ export class Editor extends React.Component {
       model.winInnerHeight = innerHeight;
       model.didUpdate(); // Will call recalculateSize
     }
+    this.onWindowResize = resize;
     addEventListener("resize", resize);
     resize();
   }
@@ -266,12 +273,14 @@ export class Editor extends React.Component {
     let {model} = this.props;
     const {value, selectionStart, selectionEnd} = e.currentTarget;
     const tabChar = "  ";//default is 2 spaces
-    if (e.ctrlKey && e.key === "z") {
+    // e.key is upper case with Shift or Caps Lock, Cmd is the shortcut modifier on macOS
+    const shortcutKey = (e.ctrlKey || e.metaKey) && !e.altKey ? e.key.toLowerCase() : null;
+    if (shortcutKey === "z" && !e.shiftKey) {
       e.preventDefault();
       model.undoEdit();
       return;
     }
-    if (e.ctrlKey && e.key === "y") {
+    if (shortcutKey === "y" || (shortcutKey === "z" && e.shiftKey)) {
       e.preventDefault();
       model.redoEdit();
       return;
@@ -328,9 +337,9 @@ export class Editor extends React.Component {
         e.preventDefault();
         if (e.shiftKey) {
           //unindent
-          let lineStart = value.substring(0, selectionStart + 1).lastIndexOf("\n") + 1;
+          let lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
           if (value.substring(lineStart).startsWith(tabChar)) {
-            model.editor.setRangeText("", lineStart, lineStart + 2, "preserve");
+            model.editor.setRangeText("", lineStart, lineStart + tabChar.length, "preserve");
             mod -= tabChar.length;
           }
           let breakLineRegEx = /\n/gmi;
@@ -338,13 +347,13 @@ export class Editor extends React.Component {
           while ((breakLineMatch = breakLineRegEx.exec(selectedText)) !== null) {
             lineStart = selectionStart + breakLineMatch.index + breakLineMatch[0].length;
             if (value.substring(lineStart).startsWith(tabChar)) {
-              model.editor.setRangeText("", lineStart + mod, lineStart + 2 + mod, "preserve");
+              model.editor.setRangeText("", lineStart + mod, lineStart + tabChar.length + mod, "preserve");
               mod -= tabChar.length;
             }
           }
         } else if (selectionStart !== selectionEnd) {
           //indent
-          let lineStart = value.substring(0, selectionStart + 1).lastIndexOf("\n") + 1;
+          let lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
           model.editor.setRangeText(tabChar, lineStart, lineStart, "preserve");
           mod += tabChar.length;
           let breakLineRegEx = /\n/gmi;
@@ -358,7 +367,8 @@ export class Editor extends React.Component {
           model.selectSuggestion();
           return;
         } else {
-          model.editor.setRangeText(tabChar, selectionStart, selectionStart, "preserve");
+          // "end": with "preserve" a collapsed caret stays before the inserted text
+          model.editor.setRangeText(tabChar, selectionStart, selectionStart, "end");
         }
         break;
       }
@@ -423,7 +433,7 @@ export class Editor extends React.Component {
       }
       case "Backspace": {
         const textBeforeCaret = value.substring(0, selectionStart);
-        let indentRgEx = new RegExp("\n(" + tabChar + ")+$", "g");
+        let indentRgEx = new RegExp("(^|\n)(" + tabChar + ")+$");
         if (selectionStart == selectionEnd && textBeforeCaret.match(indentRgEx)) {
           e.preventDefault();
           model.editor.setRangeText("", selectionStart - tabChar.length, selectionStart, "end");
@@ -437,7 +447,7 @@ export class Editor extends React.Component {
     if (model.editor.value !== value) {
       model.handleEditorChange(false);
     }
-    if (!model.displaySuggestion && e.key != " " && e.key != "ArrowRight" && e.key != "ArrowLeft" && e.key != "ArrowDown" && e.key != "ArrowUp" && e.key != "Enter" && e.key != "Escape" && e.key != "Tab" && e.key != "Shift" && e.key != "Alt" && e.key != "Control" && e.key != "AltGraph" && e.key != "Meta" && model.autoSelectFirstSuggestion) {
+    if (!model.displaySuggestion && !e.ctrlKey && !e.metaKey && e.key != " " && e.key != "ArrowRight" && e.key != "ArrowLeft" && e.key != "ArrowDown" && e.key != "ArrowUp" && e.key != "Enter" && e.key != "Escape" && e.key != "Tab" && e.key != "Shift" && e.key != "Alt" && e.key != "Control" && e.key != "AltGraph" && e.key != "Meta" && model.autoSelectFirstSuggestion) {
       // relationship traversal: show the related object's fields, the input event refreshes the results
       model.displaySuggestion = true;
       model.activeSuggestion = 0;
@@ -463,8 +473,13 @@ export class Editor extends React.Component {
     }
   }
   componentWillUnmount() {
-    //let {model} = this.props;
-    //TODO
+    // the editor is mounted/unmounted inline (e.g. formula editor), do not keep updating a stale model
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+    }
+    if (this.onWindowResize) {
+      removeEventListener("resize", this.onWindowResize);
+    }
   }
 
   componentDidUpdate() {
@@ -497,7 +512,9 @@ export class Editor extends React.Component {
     let highlighted = [];
     let push = (value, attributes) => highlighted.push({value, attributes: Object.assign({key: "hl" + highlighted.length}, attributes)});
     let pos = 0;
-    let caretDone = selStart <= 0;
+    // the caret span must exist even at position 0 or in an empty editor, otherwise
+    // componentDidUpdate finds no caret and hides the suggestions
+    let caretDone = false;
     for (let {value, color} of segments) {
       let end = pos + value.length;
       if (!caretDone && selStart <= end) {
@@ -514,6 +531,9 @@ export class Editor extends React.Component {
       }
       pos = end;
     }
+    if (!caretDone) {
+      push("", {className: "editor_caret"});
+    }
     return {highlighted, numberOfLines};
   }
   render() {
@@ -526,7 +546,7 @@ export class Editor extends React.Component {
       if (last.attributes.className == "editor_caret") {
         last = highlighted[highlighted.length - 2];
       }
-      if (last.value && last.value.endsWith("\n")) {
+      if (last && last.value && last.value.endsWith("\n")) {
         endOfText = h("br", {});
       }
     }
