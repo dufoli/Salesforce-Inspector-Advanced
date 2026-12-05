@@ -25,9 +25,10 @@ const formFavicon = document.getElementById("form-favicon");
 const formFaviconPicker = document.getElementById("form-favicon-picker");
 const formClientId = document.getElementById("form-client-id");
 
+// null when the list was never saved
 function loadOrgs() {
   return new Promise(resolve => {
-    chrome.storage.local.get(STORAGE_KEY, result => resolve(result[STORAGE_KEY] || []));
+    chrome.storage.local.get(STORAGE_KEY, result => resolve(result[STORAGE_KEY] || null));
   });
 }
 
@@ -160,6 +161,39 @@ function saveOrgSettings(host) {
       localStorage.removeItem(key);
     }
   }
+}
+
+// Login hosts of the orgs having settings in the extension localStorage (keys "<sfHost>_<setting>":
+// _clientId, _access_token, _customFavicon, ...)
+export function findStoredHosts(keys) {
+  let hosts = new Set();
+  for (let key of keys) {
+    let index = key.indexOf("_");
+    if (index <= 0) {
+      continue;
+    }
+    let host = key.slice(0, index).toLowerCase();
+    if (!isSalesforceUrl("https://" + host)) {
+      continue;
+    }
+    host = toLoginHost(host);
+    if (!isGenericLoginHost(host)) {
+      hosts.add(host);
+    }
+  }
+  return [...hosts];
+}
+
+// Initial list of orgs: the orgs known from their settings
+export function orgsFromStoredHosts(keys) {
+  return findStoredHosts(keys).map(host => {
+    let url = "https://" + host;
+    return {id: newOrgId(), label: hostLabel(url), url, username: "", landing: ""};
+  });
+}
+
+function newOrgId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
 function hostLabel(url) {
@@ -485,7 +519,7 @@ form.addEventListener("submit", async e => {
   if (editingId) {
     orgs = orgs.map(o => (o.id == editingId ? {...o, label, url, username, landing} : o));
   } else {
-    orgs.push({id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), label, url, username, landing});
+    orgs.push({id: newOrgId(), label, url, username, landing});
   }
   saveOrgSettings(new URL(url).hostname);
   await saveOrgs();
@@ -544,8 +578,14 @@ document.getElementById("options-link").addEventListener("click", async e => {
   openOptions(tabUrl && isSalesforceUrl(tabUrl) ? new URL(tabUrl).hostname : "");
 });
 
-Promise.all([loadOrgs(), getActiveTabUrl()]).then(([saved, tabUrl]) => {
-  orgs = saved;
+Promise.all([loadOrgs(), getActiveTabUrl()]).then(async ([saved, tabUrl]) => {
+  if (saved) {
+    orgs = saved;
+  } else {
+    // First opening: start with the orgs already used with the extension
+    orgs = orgsFromStoredHosts(Object.keys(localStorage));
+    await saveOrgs();
+  }
   if (tabUrl && isSalesforceUrl(tabUrl)) {
     currentHost = toLoginHost(new URL(tabUrl).hostname);
   }
