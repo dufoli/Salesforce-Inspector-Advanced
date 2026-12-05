@@ -6,6 +6,22 @@ import {parseLimitUsage, summarizeLimits, limitSeverity} from "./log-analysis.js
 /* global initButton */
 
 const banNamespaces = ["ApexPages", "AppLauncher", "Approval", "Auth", "Cache", "Canvas", "ChatterAnswers", "CommerceBuyGrp", "CommerceExtension", "CommerceOrders", "CommercePayments", "CommerceTax", "ComplianceMgmt", "Compression", "ConnectApi", "Context", "Database", "Datacloud", "DataRetrieval", "DataSource", "DataWeave", "Dom", "embeddedai", "EventBus", "ExternalService", "Flow", "Flowtesting", "flowtesting", "FormulaEval", "fsccashflow", "Functions", "IndustriesDigitalLending", "industriesDigitalLending", "Invocable", "InvoiceWriteOff", "IsvPartners", "KbManagement", "LxScheduler", "Messaging", "Metadata", "PlaceQuote", "Pref_center", "Process", "QuickAction", "Reports", "RevSalesTrxn", "RevSignaling", "RichMessaging", "Salesforce_Backup", "Schema", "Search", "Sfc", "Sfdc_Checkout", "Sfdc_Enablement", "sfdc_enablement", "sfdc_surveys", "Site", "Slack", "Support", "System", "TerritoryMgmt", "TxnSecurity", "UserProvisioning", "VisualEditor", "Wave"];
+// Name of the anonymous Apex in the list of classes: a class name cannot contain a space
+const ANONYMOUS_APEX = "Anonymous Apex";
+// The code run by Execute Anonymous is at the top of its log, one line per code line
+const anonymousLinePattern = /^Execute Anonymous: ?(.*)$/;
+export function parseAnonymousCode(lines) {
+  let code = [];
+  for (let line of lines) {
+    let match = line.replace(/\r$/, "").match(anonymousLinePattern);
+    if (match) {
+      code.push(match[1]);
+    } else if (code.length > 0 || /^[0-9]{2}:[0-9]{2}:[0-9]{2}/.test(line)) {
+      break; // the code is only at the top, before the first log line
+    }
+  }
+  return code;
+}
 //documentation to implement profiler
 //https://www.developerforce.com/guides/fr/apex_fr/Content/code_setting_debug_log_levels.htm
 class LogParser {
@@ -21,6 +37,7 @@ class LogParser {
     this.logLinePattern = /^[0-9]{2}:[0-9]{2}:[0-9]{2}/m;
     this.apexClassBody = [];
     this.apexClassName = "";
+    this.anonymousCode = [];
     this.model = model;
     this.limitUsages = [];
     this.limitScope = "cumulative";
@@ -53,15 +70,19 @@ class LogParser {
     if (this.model.apexLineNumber != null) {
       this.model.selectApexClassLine(this.model.apexLineNumber);
     }
-    sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id,Name, Status, NamespacePrefix, Body FROM ApexClass WHERE Name = '" + apexClassName + "'"), {}).then((data) => {
-      if (data.records.length > 0) {
+    let bodyPromise = apexClassName == ANONYMOUS_APEX
+      ? Promise.resolve(this.anonymousCode.join("\n"))
+      : sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id,Name, Status, NamespacePrefix, Body FROM ApexClass WHERE Name = '" + apexClassName + "'"), {})
+        .then(data => (data.records.length > 0 ? data.records[0].Body : null));
+    bodyPromise.then(body => {
+      if (body != null) {
         this.apexClassName = apexClassName;
-        this.apexClassBody = data.records[0].Body.split("\n").map((l, i) => ({
+        this.apexClassBody = body.split("\n").map((l, i) => ({
           line: l,
           number: i + 1
         }));
         let nodes = this.rootNode ? this.visiteAllNode(this.rootNode, false, []) : [];
-        nodes.filter(n => n.lineNumber).forEach((n) => {
+        nodes.filter(n => n.lineNumber && n.lineNumber <= this.apexClassBody.length).forEach((n) => {
           if (this.apexClassBody[n.lineNumber - 1].color == null) {
             this.apexClassBody[n.lineNumber - 1].color = "#90ff90";
           }
@@ -92,6 +113,10 @@ class LogParser {
   parseLog(data) {
     this.lines = data.split("\n");
     this.lineCount = this.lines.length;
+    this.anonymousCode = parseAnonymousCode(this.lines);
+    if (this.anonymousCode.length > 0) {
+      this.apexClasses.add(ANONYMOUS_APEX); // first, so it is selected by default
+    }
     let node = new RootNode(this);
     this.parseLine(node, null);
     if (this.index < this.lineCount) {
@@ -733,7 +758,10 @@ class CodeUnitLogNode extends LogNode {
   constructor(splittedLine, logParser, node) {
     super(splittedLine, logParser, node, "CODE_UNIT_FINISHED");
     this.title = "code unit";
-    if (splittedLine.length > 4 && (splittedLine[4].endsWith(")") || (splittedLine[4] != "DuplicateDetector" && !splittedLine[4].includes(":") && !splittedLine[4].includes(" ")))){
+    if (splittedLine[3] == "execute_anonymous_apex") {
+      // its statements are the lines of the anonymous code
+      this.apexClass = ANONYMOUS_APEX;
+    } else if (splittedLine.length > 4 && (splittedLine[4].endsWith(")") || (splittedLine[4] != "DuplicateDetector" && !splittedLine[4].includes(":") && !splittedLine[4].includes(" ")))){
       if (splittedLine[4].indexOf("(") != -1) {
         this.apexClass = splittedLine[4].substring(0, splittedLine[4].indexOf("("));
       } else {

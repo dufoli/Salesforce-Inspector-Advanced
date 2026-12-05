@@ -16,6 +16,7 @@ Click the extension button in the browser toolbar to open the list of your saved
 - Click the username of an org to copy it to the clipboard.
 - Hover an org to open it in a new window (⧉) or a private window (🕶), open its options page (⚙), edit it or delete it.
 - When adding or editing an org, you can also set its favicon color (color picker, `#rrggbb` or an image URL; empty = automatic color) and the consumer key of the External Client App used for OAuth (empty = default). These are the same settings as in the options page. They are hidden for `login.salesforce.com` / `test.salesforce.com`, which are not an org.
+- At the first opening, the list is filled with the orgs already used with the extension (having settings saved by it: session, OAuth consumer key, favicon, debug log level...), with their My Domain URL and name.
 - The password is never stored. Saved orgs are kept in the extension local storage of the browser.
 - The extension options page is opened from the "Options" link at the bottom.
 
@@ -99,7 +100,7 @@ The analyzer has 5 tabs:
 
   ![image](screenshots/flame_chart.png)
 
-- **Apex**: pick an Apex class from the dropdown to view its source with line numbers; lines that produced log output are highlighted, click one to see the matching log lines on the right (and click a log line to jump back to it in the Raw log tab).
+- **Apex**: pick an Apex class from the dropdown to view its source with line numbers; lines that produced log output are highlighted, click one to see the matching log lines on the right (and click a log line to jump back to it in the Raw log tab). The log of an anonymous Apex run (Apex Runner, Execute Anonymous) also lists its code as "Anonymous Apex", selected by default.
 - **Ressource**: lists every distinct SOQL, SOSL, DML and callout found in the log with an occurrence count; click one to jump to it in the Raw log tab. Use the filter dropdown to narrow it to one kind (CALLOUT/SOQL/SOSL/DML).
 - **Limits**: governor limits consumed by the transaction (SOQL queries, query rows, DML, CPU time, heap size...), one table per namespace, with used/max values, percent and a progress bar (orange from 50%, red from 80%). The highest value seen in the log's `CUMULATIVE_LIMIT_USAGE` blocks is kept; limits measured between `Test.startTest()` and `Test.stopTest()` are shown separately as "Test limits". Requires the Apex Profiling debug level at INFO or higher.
 
