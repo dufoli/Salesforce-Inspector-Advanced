@@ -2089,6 +2089,52 @@ class UserDetails extends React.PureComponent {
     this.clickResetPassword = this.clickResetPassword.bind(this);
     this.clickCloneUser = this.clickCloneUser.bind(this);
     this.toggleDebugAura = this.toggleDebugAura.bind(this);
+    this.disableDebugLog = this.disableDebugLog.bind(this);
+    this.state = {activeTraceFlags: [], debugLogBusy: false};
+  }
+  componentDidMount() {
+    this.loadActiveTraceFlags();
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.user?.Id !== this.props.user?.Id) {
+      this.setState({activeTraceFlags: []});
+      this.loadActiveTraceFlags();
+    }
+  }
+  async loadActiveTraceFlags() {
+    let userId = this.props.user?.Id;
+    if (!userId) {
+      return;
+    }
+    try {
+      let query = "SELECT Id, LogType, DebugLevelId, DebugLevel.DeveloperName, TracedEntityId, ExpirationDate FROM TraceFlag"
+        + " WHERE TracedEntityId = '" + userId + "' AND ExpirationDate > " + new Date().toISOString()
+        + " ORDER BY ExpirationDate DESC";
+      let res = await sfConn.rest("/services/data/v" + apiVersion + "/tooling/query/?q=" + encodeURIComponent(query), {method: "GET"});
+      // Ignore late responses for a previously selected user
+      if (this.props.user?.Id === userId) {
+        this.setState({activeTraceFlags: res.records || []});
+      }
+    } catch (e) {
+      console.error("Failed to load trace flags", e);
+    }
+  }
+  async disableDebugLog(e) {
+    e.preventDefault();
+    let {activeTraceFlags} = this.state;
+    if (activeTraceFlags.length == 0 || this.state.debugLogBusy) {
+      return;
+    }
+    this.setState({debugLogBusy: true});
+    try {
+      await Promise.all(activeTraceFlags.map(tf =>
+        sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/TraceFlag/" + tf.Id, {method: "DELETE"})
+      ));
+    } catch (err) {
+      console.error("Failed to disable debug log", err);
+    }
+    await this.loadActiveTraceFlags();
+    this.setState({debugLogBusy: false});
   }
   async toggleDebugAura() {
     let {user} = this.props;
@@ -2099,8 +2145,21 @@ class UserDetails extends React.PureComponent {
       console.log("Failed to enable debug mode for Lightning component.", e);
     }
   }
-  async enableDebugLog() {
-
+  async enableDebugLog(e) {
+    e?.preventDefault();
+    if (this.state.debugLogBusy) {
+      return;
+    }
+    this.setState({debugLogBusy: true});
+    try {
+      await this.doEnableDebugLog();
+    } catch (err) {
+      console.error("Failed to enable debug log", err);
+    }
+    await this.loadActiveTraceFlags();
+    this.setState({debugLogBusy: false});
+  }
+  async doEnableDebugLog() {
     let {user} = this.props;
     const DTnow = new Date(Date.now());
 
@@ -2122,21 +2181,17 @@ class UserDetails extends React.PureComponent {
      *Update the trace flag extending the experiation date.
      */
     if (traceFlags.size > 0){
-      this.extendTraceFlag(traceFlags.records[0].Id, DTnow, debugTimeInMs);
+      await this.extendTraceFlag(traceFlags.records[0].Id, DTnow, debugTimeInMs);
     //Else create new trace flag
     } else {
       let debugLog = await this.getDebugLog(debugLogDebugLevel);
 
       if (debugLog && debugLog.size > 0){
-        this.insertTraceFlag(user.Id, debugLog.records[0].Id, DTnow, debugTimeInMs);
+        await this.insertTraceFlag(user.Id, debugLog.records[0].Id, DTnow, debugTimeInMs);
       } else {
         throw new Error('Debug Level with developerName = "' + debugLogDebugLevel + '" not found');
       }
     }
-    //Disable button after executing.
-    const element = document.querySelector("#enableDebugLog");
-    element.setAttribute("disabled", true);
-    element.text = "Logs Enabled";
   }
 
   getTraceFlags(userId, DTnow, debugLogDebugLevel, debugTimeInMs){
@@ -2507,6 +2562,8 @@ class UserDetails extends React.PureComponent {
   render() {
     let {user, linkTarget} = this.props;
     let debugAuraLabel = user.UserPreferencesUserDebugModePref ? "Disable" : "Enable";
+    let {activeTraceFlags, debugLogBusy} = this.state;
+    let activeTraceFlag = activeTraceFlags[0];
     return (
       h("div", {className: "all-data-box-inner"},
         h("div", {className: "all-data-box-data slds-m-bottom_xx-small"},
@@ -2558,7 +2615,9 @@ class UserDetails extends React.PureComponent {
           h("a", {href: this.getUserDetailLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral"}, "Details"), //identity
           h("a", {href: this.getUserPsetLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission sets"}, "PSet"), //block_visitor or key or privately_shared or reset_password or unlock or user_role
           h("a", {href: this.getUserPsetGroupLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission set groups"}, "PSetG"), //buyer_group_qualifier or groups
-          h("a", {href: "#", id: "enableDebugLog", disabled: false, onClick: this.enableDebugLog, className: "slds-button slds-button_neutral", title: "Enable user debug log"}, "Enable Logs"), //bug
+          activeTraceFlag
+            ? h("a", {href: "#", id: "disableDebugLog", disabled: debugLogBusy, onClick: this.disableDebugLog, className: "slds-button slds-button_neutral", title: "Disable user debug log (" + activeTraceFlag.LogType + " / " + (activeTraceFlag.DebugLevel?.DeveloperName || activeTraceFlag.DebugLevelId) + ", expires " + new Date(activeTraceFlag.ExpirationDate).toLocaleString() + ")"}, "Disable Logs")
+            : h("a", {href: "#", id: "enableDebugLog", disabled: debugLogBusy, onClick: this.enableDebugLog, className: "slds-button slds-button_neutral", title: "Enable user debug log"}, "Enable Logs"), //bug
           h("a", {href: "#", id: "toggleDebugAura", disabled: false, onClick: this.toggleDebugAura, className: "slds-button slds-button_neutral", title: debugAuraLabel + " Aura (LC) debug Mode"}, debugAuraLabel + " LC debug mode")//bug
         ),
         h("div", {ref: "userButtons", className: "user-buttons center small-font top-space"},

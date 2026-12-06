@@ -1,6 +1,8 @@
 # Release Notes
 ## Version 1.43
 
+- Popup user tab: "Enable Logs" now checks for an active trace flag on the user and shows "Disable Logs" instead (tooltip gives log type, debug level and expiration); clicking it deletes the active trace flags. The button state is refreshed after enabling, and when another user is selected
+
 - Editor (SOQL/SOSL/GraphQL, Apex, formulas): fix GraphQL camelCase keywords (`totalCount`, `orderBy`...) not highlighted; Tab without selection now moves the caret after the inserted spaces; Tab/Shift+Tab with the caret at the end of a line no longer indents the next line; redo with Ctrl+Shift+Z, undo/redo with Cmd on macOS and with Caps Lock on; Backspace removes a whole indentation level on the first line too; suggestions can be shown with the caret at the start of the text or in an empty editor; Ctrl/Cmd shortcuts (copy, select all...) no longer open the suggestions; an escaped backslash before a quote no longer prevents closing the string; the editor no longer keeps refreshing its page after being removed (e.g. formula editor toggled off)
 - Result table: fix the inline edit of a record applied to the wrong line after sorting and filtering the results (the edit followed the line position instead of the record); "Copy Id", "Abort Job" and "Download File" of the cell menu no longer act on another record after a sort or a filter
 - Popup: new "Apex Code & Coverage" button (shortcut `c`) opening the Apex Code page, replacing the "Open Apex Code" button of Apex Runner. The Formula Helper button (shortcut `y`) and its keyboard command are removed: the formula editor is now used directly on the Setup page of formula fields and validation rules

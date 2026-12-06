@@ -422,6 +422,8 @@ From User tab, click the "Enable Log" button.
 
 By default, this will enable logs with level "SFDC_DevConsole" for 15 minutes.
 
+If the user already has an active trace flag (set from the popup, the Developer Console or Setup), the button shows "Disable Logs" instead: hover it to see the log type, debug level and expiration, click it to delete the active trace flags of the user.
+
 ![Enable debug log for a user](screenshots/enable_log.png)
 
 You can update the debug level (configuration is per organization) and duration (for all organizations) on the Options page.
