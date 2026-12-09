@@ -2123,8 +2123,13 @@ class UserDetails extends React.PureComponent {
       return;
     }
     this.setState({debugLogBusy: true});
+    let userId = this.props.user?.Id;
     try {
-      this.setState({activeTraceFlags: await action()});
+      let activeTraceFlags = await action();
+      // Ignore the result for a previously selected user
+      if (this.props.user?.Id === userId) {
+        this.setState({activeTraceFlags});
+      }
     } catch (err) {
       console.error(errorLabel, err);
       await this.loadActiveTraceFlags();

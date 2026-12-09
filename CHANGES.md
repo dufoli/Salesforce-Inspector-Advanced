@@ -1,4 +1,10 @@
 # Release Notes
+## Version 1.44
+
+- Debug logs: the popup "Enable Logs", Apex Runner and Apex Code share the same trace flag handling. An active trace flag lasting long enough is kept; otherwise the trace flag of the user is extended (or created) with the debug level and the duration of the options. Apex Runner now uses the "Debug Log Debug Level" option instead of always `SFDC_DevConsole`, and shows an error instead of polling for logs when the trace flag cannot be set
+- Org launcher: on first opening, the list also suggests the orgs you are logged in to, not only the orgs having settings in the extension
+- Log viewer: the body of an Apex class is loaded once per log, selecting it again no longer queries it
+
 ## Version 1.43
 
 - Popup user tab: "Enable Logs" now checks for an active trace flag on the user and shows "Disable Logs" instead (tooltip gives log type, debug level and expiration); clicking it deletes the active trace flags. The button state is refreshed after enabling, and when another user is selected

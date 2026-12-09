@@ -14,8 +14,10 @@ function keyHost(key, settingSuffix) {
 
 // Hosts having a setting in the extension localStorage: any setting, or only the one ending with settingSuffix
 // (e.g. "_access__token" for the orgs with an OAuth token, "_customFavicon")
+// Without suffix, only the keys of a Salesforce host are kept: other settings of the extension also contain "_".
 export function storedHosts(settingSuffix = null) {
-  return new Set(Object.keys(localStorage).map(key => keyHost(key, settingSuffix)).filter(isSalesforceHost));
+  let hosts = Object.keys(localStorage).map(key => keyHost(key, settingSuffix));
+  return new Set(hosts.filter(host => (settingSuffix ? host != "" : isSalesforceHost(host))));
 }
 
 // Hosts of the orgs the user is logged in to (session cookie), from the background page which owns the cookies

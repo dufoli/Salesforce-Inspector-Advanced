@@ -410,9 +410,14 @@ class Model extends ApexAutocompleteModel {
   }
   async enableLogs() {
     try {
-      await enableTraceFlag(this.sfHost, this.userId, "DEVELOPER_LOG");
+      let {userId} = await sfConn.getUserInfo();
+      await enableTraceFlag(this.sfHost, userId, "DEVELOPER_LOG");
     } catch (e) {
+      // no trace flag, no logs to poll
       console.error("Failed to enable debug logs", e);
+      this.executeError = "Failed to enable debug logs: " + e.message;
+      this.didUpdate();
+      return;
     }
     const debugTimeInMs = debugLogMinutes() * 60 * 1000;
     let vm = this; // eslint-disable-line consistent-this

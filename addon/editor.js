@@ -475,8 +475,10 @@ export class Editor extends React.Component {
   }
   componentWillUnmount() {
     // the editor is mounted/unmounted inline (e.g. formula editor), do not keep updating a stale model
-    this.resizeObserver.disconnect();
-    removeEventListener("resize", this.onWindowResize);
+    this.resizeObserver?.disconnect();
+    if (this.onWindowResize) {
+      removeEventListener("resize", this.onWindowResize);
+    }
   }
 
   componentDidUpdate() {

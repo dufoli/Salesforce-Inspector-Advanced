@@ -45,7 +45,7 @@ export function queryActiveTraceFlags(userId) {
 
 /**
  * Logs the activity of the user from now for the duration of the options: keeps an active trace flag lasting long enough,
- * otherwise extends its trace flag of this log type or inserts one with the debug level of the options.
+ * otherwise extends its trace flag of this log type or inserts one, with the debug level of the options.
  * USER_DEBUG traces another user, DEVELOPER_LOG the current user from the developer tools.
  * @returns the trace flag logging the user, with the fields of queryActiveTraceFlags
  */
@@ -58,18 +58,28 @@ export async function enableTraceFlag(sfHost, userId, logType) {
   if (!change) {
     return activeTraceFlag(traceFlags, now, until);
   }
-  if (change.id) {
-    await sfConn.rest(toolingUrl("sobjects/TraceFlag/" + change.id), {method: "PATCH", body: change.body});
-    return Object.assign({}, traceFlags.find(f => f.Id == change.id), change.body);
-  }
   let debugLevel = localStorage.getItem(sfHost + "_debugLogDebugLevel") || "SFDC_DevConsole";
+  let body = Object.assign({}, change.body);
+  let flag = traceFlags.find(f => f.Id == change.id);
+  // the extended trace flag takes the debug level of the options too
+  if (!flag || flag.DebugLevel?.DeveloperName != debugLevel) {
+    body.DebugLevelId = await debugLevelId(debugLevel);
+  }
+  if (flag) {
+    await sfConn.rest(toolingUrl("sobjects/TraceFlag/" + flag.Id), {method: "PATCH", body});
+    return Object.assign({}, flag, body, {DebugLevel: {DeveloperName: debugLevel}});
+  }
+  body.TracedEntityId = userId;
+  let result = await sfConn.rest(toolingUrl("sobjects/TraceFlag/"), {method: "POST", body});
+  return Object.assign({Id: result.id, DebugLevel: {DeveloperName: debugLevel}}, body);
+}
+
+async function debugLevelId(debugLevel) {
   let debugLevels = await toolingQuery("SELECT Id FROM DebugLevel WHERE DeveloperName = " + soqlString(debugLevel));
   if (debugLevels.length == 0) {
     throw new Error("Debug level \"" + debugLevel + "\" not found, change it in the options (Debug Log Debug Level).");
   }
-  let body = Object.assign({TracedEntityId: userId, DebugLevelId: debugLevels[0].Id}, change.body);
-  let result = await sfConn.rest(toolingUrl("sobjects/TraceFlag/"), {method: "POST", body});
-  return Object.assign({Id: result.id, DebugLevel: {DeveloperName: debugLevel}}, body);
+  return debugLevels[0].Id;
 }
 
 export function deleteTraceFlags(traceFlags) {
