@@ -2,6 +2,21 @@
 
 const limitLinePattern = /^\s*(.+?):\s*(\d+)\s+out of\s+(\d+)/;
 
+// The code run by Execute Anonymous is at the top of its log, one line per code line
+const anonymousLinePattern = /^Execute Anonymous: ?(.*)$/;
+export function parseAnonymousCode(lines) {
+  let code = [];
+  for (let line of lines) {
+    let match = line.replace(/\r$/, "").match(anonymousLinePattern);
+    if (match) {
+      code.push(match[1]);
+    } else if (code.length > 0 || /^[0-9]{2}:[0-9]{2}:[0-9]{2}/.test(line)) {
+      break; // the code is only at the top, before the first log line
+    }
+  }
+  return code;
+}
+
 // Parses the body of a LIMIT_USAGE_FOR_NS line, e.g.
 //   "  Number of SOQL queries: 2 out of 100\n  Maximum heap size: 0 out of 6000000 ******* CLOSE TO LIMIT"
 // into [{name: "SOQL queries", used: 2, max: 100}, ...]

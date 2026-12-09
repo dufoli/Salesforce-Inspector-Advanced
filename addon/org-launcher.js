@@ -163,30 +163,21 @@ function saveOrgSettings(host) {
   }
 }
 
-// Login hosts of the orgs having settings in the extension localStorage (keys "<sfHost>_<setting>":
+// Initial list of orgs: the orgs having settings in the extension localStorage (keys "<sfHost>_<setting>":
 // _clientId, _access_token, _customFavicon, ...)
-export function findStoredHosts(keys) {
+function orgsFromStoredHosts(keys) {
+  let prefixes = new Set(keys.filter(key => key.indexOf("_") > 0).map(key => key.slice(0, key.indexOf("_")).toLowerCase()));
   let hosts = new Set();
-  for (let key of keys) {
-    let index = key.indexOf("_");
-    if (index <= 0) {
+  for (let prefix of prefixes) {
+    if (!isSalesforceUrl("https://" + prefix)) {
       continue;
     }
-    let host = key.slice(0, index).toLowerCase();
-    if (!isSalesforceUrl("https://" + host)) {
-      continue;
-    }
-    host = toLoginHost(host);
+    let host = toLoginHost(prefix);
     if (!isGenericLoginHost(host)) {
       hosts.add(host);
     }
   }
-  return [...hosts];
-}
-
-// Initial list of orgs: the orgs known from their settings
-export function orgsFromStoredHosts(keys) {
-  return findStoredHosts(keys).map(host => {
+  return [...hosts].map(host => {
     let url = "https://" + host;
     return {id: newOrgId(), label: hostLabel(url), url, username: "", landing: ""};
   });

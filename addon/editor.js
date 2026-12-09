@@ -19,6 +19,8 @@ function isInsideUnclosedQuote(text, pos, quoteChar) {
 }
 
 const colorBrackets = ["gold", "purple", "deepskyblue"];
+// keys that do not type a character, so they do not open the suggestion list
+const nonSuggestKeys = new Set([" ", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Enter", "Escape", "Tab", "Shift", "Alt", "Control", "AltGraph", "Meta"]);
 
 function buildTokenRegex({keywordColor, keywordCaseSensitive, stringDelimiter, enableComments}) {
   let keywords = Array.from(keywordColor.keys());
@@ -216,13 +218,13 @@ export class Editor extends React.Component {
       editorInput.focus();
     }
     let recalculateHeight = model.recalculateSize.bind(model);
-    const ro = this.resizeObserver = new ResizeObserver(() => {
+    this.resizeObserver = new ResizeObserver(() => {
       editorInput.getBoundingClientRect().height;
       editorMirror.style.height = `${editorInput.getBoundingClientRect().height}px`;
       editorMirror.style.width = `${editorInput.getBoundingClientRect().width}px`;
       recalculateHeight();
     });
-    ro.observe(editorInput);
+    this.resizeObserver.observe(editorInput);
 
     /*
     if (!window.webkitURL) {
@@ -238,13 +240,12 @@ export class Editor extends React.Component {
       addEventListener("mouseup", recalculateHeight);
     }
     */
-    function resize() {
+    this.onWindowResize = () => {
       model.winInnerHeight = innerHeight;
       model.didUpdate(); // Will call recalculateSize
-    }
-    this.onWindowResize = resize;
-    addEventListener("resize", resize);
-    resize();
+    };
+    addEventListener("resize", this.onWindowResize);
+    this.onWindowResize();
   }
 
   onScroll() {
@@ -447,7 +448,7 @@ export class Editor extends React.Component {
     if (model.editor.value !== value) {
       model.handleEditorChange(false);
     }
-    if (!model.displaySuggestion && !e.ctrlKey && !e.metaKey && e.key != " " && e.key != "ArrowRight" && e.key != "ArrowLeft" && e.key != "ArrowDown" && e.key != "ArrowUp" && e.key != "Enter" && e.key != "Escape" && e.key != "Tab" && e.key != "Shift" && e.key != "Alt" && e.key != "Control" && e.key != "AltGraph" && e.key != "Meta" && model.autoSelectFirstSuggestion) {
+    if (!model.displaySuggestion && !e.ctrlKey && !e.metaKey && !nonSuggestKeys.has(e.key) && model.autoSelectFirstSuggestion) {
       // relationship traversal: show the related object's fields, the input event refreshes the results
       model.displaySuggestion = true;
       model.activeSuggestion = 0;
@@ -474,12 +475,8 @@ export class Editor extends React.Component {
   }
   componentWillUnmount() {
     // the editor is mounted/unmounted inline (e.g. formula editor), do not keep updating a stale model
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-    }
-    if (this.onWindowResize) {
-      removeEventListener("resize", this.onWindowResize);
-    }
+    this.resizeObserver.disconnect();
+    removeEventListener("resize", this.onWindowResize);
   }
 
   componentDidUpdate() {

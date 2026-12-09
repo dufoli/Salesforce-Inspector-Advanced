@@ -2,26 +2,12 @@
 import {sfConn, apiVersion} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 import {FlameChartComponent} from "./flamechart/wrappers/react/flame-chart-component.js";
-import {parseLimitUsage, summarizeLimits, limitSeverity} from "./log-analysis.js";
+import {parseLimitUsage, summarizeLimits, limitSeverity, parseAnonymousCode} from "./log-analysis.js";
 /* global initButton */
 
 const banNamespaces = ["ApexPages", "AppLauncher", "Approval", "Auth", "Cache", "Canvas", "ChatterAnswers", "CommerceBuyGrp", "CommerceExtension", "CommerceOrders", "CommercePayments", "CommerceTax", "ComplianceMgmt", "Compression", "ConnectApi", "Context", "Database", "Datacloud", "DataRetrieval", "DataSource", "DataWeave", "Dom", "embeddedai", "EventBus", "ExternalService", "Flow", "Flowtesting", "flowtesting", "FormulaEval", "fsccashflow", "Functions", "IndustriesDigitalLending", "industriesDigitalLending", "Invocable", "InvoiceWriteOff", "IsvPartners", "KbManagement", "LxScheduler", "Messaging", "Metadata", "PlaceQuote", "Pref_center", "Process", "QuickAction", "Reports", "RevSalesTrxn", "RevSignaling", "RichMessaging", "Salesforce_Backup", "Schema", "Search", "Sfc", "Sfdc_Checkout", "Sfdc_Enablement", "sfdc_enablement", "sfdc_surveys", "Site", "Slack", "Support", "System", "TerritoryMgmt", "TxnSecurity", "UserProvisioning", "VisualEditor", "Wave"];
 // Name of the anonymous Apex in the list of classes: a class name cannot contain a space
 const ANONYMOUS_APEX = "Anonymous Apex";
-// The code run by Execute Anonymous is at the top of its log, one line per code line
-const anonymousLinePattern = /^Execute Anonymous: ?(.*)$/;
-export function parseAnonymousCode(lines) {
-  let code = [];
-  for (let line of lines) {
-    let match = line.replace(/\r$/, "").match(anonymousLinePattern);
-    if (match) {
-      code.push(match[1]);
-    } else if (code.length > 0 || /^[0-9]{2}:[0-9]{2}:[0-9]{2}/.test(line)) {
-      break; // the code is only at the top, before the first log line
-    }
-  }
-  return code;
-}
 //documentation to implement profiler
 //https://www.developerforce.com/guides/fr/apex_fr/Content/code_setting_debug_log_levels.htm
 class LogParser {
@@ -37,7 +23,7 @@ class LogParser {
     this.logLinePattern = /^[0-9]{2}:[0-9]{2}:[0-9]{2}/m;
     this.apexClassBody = [];
     this.apexClassName = "";
-    this.anonymousCode = [];
+    this.classBodies = new Map(); // apex class name -> body, filled from the log or the API
     this.model = model;
     this.limitUsages = [];
     this.limitScope = "cumulative";
@@ -70,10 +56,16 @@ class LogParser {
     if (this.model.apexLineNumber != null) {
       this.model.selectApexClassLine(this.model.apexLineNumber);
     }
-    let bodyPromise = apexClassName == ANONYMOUS_APEX
-      ? Promise.resolve(this.anonymousCode.join("\n"))
+    let bodyPromise = this.classBodies.has(apexClassName)
+      ? Promise.resolve(this.classBodies.get(apexClassName))
       : sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id,Name, Status, NamespacePrefix, Body FROM ApexClass WHERE Name = '" + apexClassName + "'"), {})
-        .then(data => (data.records.length > 0 ? data.records[0].Body : null));
+        .then(data => {
+          let body = data.records.length > 0 ? data.records[0].Body : null;
+          if (body != null) {
+            this.classBodies.set(apexClassName, body);
+          }
+          return body;
+        });
     bodyPromise.then(body => {
       if (body != null) {
         this.apexClassName = apexClassName;
@@ -113,8 +105,10 @@ class LogParser {
   parseLog(data) {
     this.lines = data.split("\n");
     this.lineCount = this.lines.length;
-    this.anonymousCode = parseAnonymousCode(this.lines);
-    if (this.anonymousCode.length > 0) {
+    this.classBodies = new Map();
+    let anonymousCode = parseAnonymousCode(this.lines);
+    if (anonymousCode.length > 0) {
+      this.classBodies.set(ANONYMOUS_APEX, anonymousCode.join("\n"));
       this.apexClasses.add(ANONYMOUS_APEX); // first, so it is selected by default
     }
     let node = new RootNode(this);

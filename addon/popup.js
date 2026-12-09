@@ -2119,22 +2119,29 @@ class UserDetails extends React.PureComponent {
       console.error("Failed to load trace flags", e);
     }
   }
-  async disableDebugLog(e) {
-    e.preventDefault();
-    let {activeTraceFlags} = this.state;
-    if (activeTraceFlags.length == 0 || this.state.debugLogBusy) {
+  // Runs a trace flag change, then reloads the active trace flags to show the result
+  async runDebugLogAction(action, errorLabel) {
+    if (this.state.debugLogBusy) {
       return;
     }
     this.setState({debugLogBusy: true});
     try {
-      await Promise.all(activeTraceFlags.map(tf =>
-        sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/TraceFlag/" + tf.Id, {method: "DELETE"})
-      ));
+      await action();
     } catch (err) {
-      console.error("Failed to disable debug log", err);
+      console.error(errorLabel, err);
     }
     await this.loadActiveTraceFlags();
     this.setState({debugLogBusy: false});
+  }
+  disableDebugLog(e) {
+    e.preventDefault();
+    let {activeTraceFlags} = this.state;
+    if (activeTraceFlags.length == 0) {
+      return;
+    }
+    this.runDebugLogAction(() => Promise.all(activeTraceFlags.map(tf =>
+      sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/TraceFlag/" + tf.Id, {method: "DELETE"})
+    )), "Failed to disable debug log");
   }
   async toggleDebugAura() {
     let {user} = this.props;
@@ -2145,19 +2152,9 @@ class UserDetails extends React.PureComponent {
       console.log("Failed to enable debug mode for Lightning component.", e);
     }
   }
-  async enableDebugLog(e) {
+  enableDebugLog(e) {
     e?.preventDefault();
-    if (this.state.debugLogBusy) {
-      return;
-    }
-    this.setState({debugLogBusy: true});
-    try {
-      await this.doEnableDebugLog();
-    } catch (err) {
-      console.error("Failed to enable debug log", err);
-    }
-    await this.loadActiveTraceFlags();
-    this.setState({debugLogBusy: false});
+    this.runDebugLogAction(() => this.doEnableDebugLog(), "Failed to enable debug log");
   }
   async doEnableDebugLog() {
     let {user} = this.props;
@@ -2564,6 +2561,9 @@ class UserDetails extends React.PureComponent {
     let debugAuraLabel = user.UserPreferencesUserDebugModePref ? "Disable" : "Enable";
     let {activeTraceFlags, debugLogBusy} = this.state;
     let activeTraceFlag = activeTraceFlags[0];
+    let debugLogButton = activeTraceFlag
+      ? {id: "disableDebugLog", onClick: this.disableDebugLog, label: "Disable Logs", title: "Disable user debug log (" + activeTraceFlag.LogType + " / " + (activeTraceFlag.DebugLevel?.DeveloperName || activeTraceFlag.DebugLevelId) + ", expires " + new Date(activeTraceFlag.ExpirationDate).toLocaleString() + ")"}
+      : {id: "enableDebugLog", onClick: this.enableDebugLog, label: "Enable Logs", title: "Enable user debug log"};
     return (
       h("div", {className: "all-data-box-inner"},
         h("div", {className: "all-data-box-data slds-m-bottom_xx-small"},
@@ -2615,9 +2615,7 @@ class UserDetails extends React.PureComponent {
           h("a", {href: this.getUserDetailLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral"}, "Details"), //identity
           h("a", {href: this.getUserPsetLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission sets"}, "PSet"), //block_visitor or key or privately_shared or reset_password or unlock or user_role
           h("a", {href: this.getUserPsetGroupLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission set groups"}, "PSetG"), //buyer_group_qualifier or groups
-          activeTraceFlag
-            ? h("a", {href: "#", id: "disableDebugLog", disabled: debugLogBusy, onClick: this.disableDebugLog, className: "slds-button slds-button_neutral", title: "Disable user debug log (" + activeTraceFlag.LogType + " / " + (activeTraceFlag.DebugLevel?.DeveloperName || activeTraceFlag.DebugLevelId) + ", expires " + new Date(activeTraceFlag.ExpirationDate).toLocaleString() + ")"}, "Disable Logs")
-            : h("a", {href: "#", id: "enableDebugLog", disabled: debugLogBusy, onClick: this.enableDebugLog, className: "slds-button slds-button_neutral", title: "Enable user debug log"}, "Enable Logs"), //bug
+          h("a", {href: "#", id: debugLogButton.id, disabled: debugLogBusy, onClick: debugLogButton.onClick, className: "slds-button slds-button_neutral", title: debugLogButton.title}, debugLogButton.label), //bug
           h("a", {href: "#", id: "toggleDebugAura", disabled: false, onClick: this.toggleDebugAura, className: "slds-button slds-button_neutral", title: debugAuraLabel + " Aura (LC) debug Mode"}, debugAuraLabel + " LC debug mode")//bug
         ),
         h("div", {ref: "userButtons", className: "user-buttons center small-font top-space"},
