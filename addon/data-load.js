@@ -180,6 +180,11 @@ export function s(num, suffix = "s") {
   return num == 1 ? "" : suffix;
 }
 
+// SOQL string literal of a value, with its quotes and backslashes escaped
+export function soqlString(value) {
+  return "'" + String(value).replace(/([\\'])/g, "\\$1") + "'";
+}
+
 // Convert a 2D table array to HTML table string
 // @param table: Array of rows, where first row is header: [[header1, header2, ...], [row1col1, row1col2, ...], ...]
 // @param maxRows: Maximum number of rows (excluding header) to include in HTML. Returns null if exceeded.

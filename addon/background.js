@@ -55,7 +55,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
   if (request.message == "getSessionHosts") {
     // Hosts of the orgs the user is logged in to, e.g. to pick the target org of a data transfer
-    chrome.cookies.getAll({name: "sid", secure: true, storeId: sender.tab.cookieStoreId}, cookies => {
+    // no tab for the toolbar popup (org launcher): the default cookie store
+    chrome.cookies.getAll({name: "sid", secure: true, storeId: sender.tab?.cookieStoreId}, cookies => {
       let hosts = cookies.map(c => c.domain.replace(/^\./, "")).filter(domain => /\.my\.(salesforce\.(com|mil)|sfcrmproducts\.cn)$/.test(domain));
       sendResponse([...new Set(hosts)]);
     });

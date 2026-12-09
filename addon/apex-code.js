@@ -3,7 +3,8 @@ import {sfConn, apiVersion} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {tokenizeCode, Editor} from "./editor.js";
-import {DescribeInfo} from "./data-load.js";
+import {DescribeInfo, soqlString} from "./data-load.js";
+import {traceFlagChange, enableTraceFlag} from "./trace-flag.js";
 import {ApexAutocompleteModel} from "./apex-autocomplete.js";
 
 const apexKeywordColor = new Map([
@@ -20,10 +21,6 @@ const testSetsStorageKey = "insextApexTestSets";
 const debugLogsStorageKey = "insextApexTestDebugLogs";
 const finalTestStatuses = ["Completed", "Failed", "Aborted"];
 const editorLineHeight = 18; // px, see .code-area.editing in apex-code.css
-
-function soqlString(value) {
-  return "'" + value.replace(/([\\'])/g, "\\$1") + "'";
-}
 
 function codeTypeFromId(id) {
   return id && id.startsWith("01q") ? "ApexTrigger" : "ApexClass";
@@ -124,21 +121,6 @@ export function splitTokensByLine(segments) {
     });
   }
   return lines;
-}
-
-/**
- * Change to make on the trace flags of the user so that its activity is logged from now until a date:
- * null when an active trace flag already lasts until then, otherwise the developer log trace flag to update
- * (Salesforce allows one trace flag per log type and user) or to insert (no id).
- */
-export function traceFlagChange(traceFlags, now, until) {
-  let started = f => !f.StartDate || new Date(f.StartDate) <= now;
-  if (traceFlags.some(f => started(f) && new Date(f.ExpirationDate) >= until)) {
-    return null;
-  }
-  let flag = traceFlags.find(f => f.LogType == "DEVELOPER_LOG");
-  let body = {StartDate: now.toISOString(), ExpirationDate: until.toISOString()};
-  return flag ? {id: flag.Id, body} : {id: null, body: Object.assign({LogType: "DEVELOPER_LOG"}, body)};
 }
 
 /**
@@ -569,26 +551,7 @@ export class Model extends ApexAutocompleteModel {
   // Sets a trace flag on the current user, with the debug level and the duration of the options, so the test run is logged
   async enableDebugLogs() {
     let {userId} = await sfConn.getUserInfo();
-    let minutes = Number(localStorage.getItem("debugLogTimeMinutes")) || 15;
-    let now = new Date();
-    let until = new Date(now.getTime() + (minutes * 60 * 1000));
-    let traceFlags = await this.queryAll("SELECT Id, LogType, StartDate, ExpirationDate FROM TraceFlag WHERE TracedEntityId = " + soqlString(userId)
-      + " AND LogType IN ('DEVELOPER_LOG', 'USER_DEBUG')", true);
-    let change = traceFlagChange(traceFlags, now, until);
-    if (!change) {
-      return;
-    }
-    let url = "/services/data/v" + apiVersion + "/tooling/sobjects/TraceFlag/";
-    if (change.id) {
-      await sfConn.rest(url + change.id, {method: "PATCH", body: change.body});
-      return;
-    }
-    let debugLevel = localStorage.getItem(this.sfHost + "_debugLogDebugLevel") || "SFDC_DevConsole";
-    let debugLevels = await this.queryAll("SELECT Id FROM DebugLevel WHERE DeveloperName = " + soqlString(debugLevel), true);
-    if (debugLevels.length == 0) {
-      throw new Error("Debug level \"" + debugLevel + "\" not found, change it in the options (Debug Log Debug Level).");
-    }
-    await sfConn.rest(url, {method: "POST", body: Object.assign({TracedEntityId: userId, DebugLevelId: debugLevels[0].Id}, change.body)});
+    await enableTraceFlag(this.sfHost, userId, "DEVELOPER_LOG");
   }
 
   async startTestRun(body, testIds) {

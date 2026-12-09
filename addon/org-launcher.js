@@ -1,5 +1,7 @@
 // Popup of the extension toolbar button: a list of saved orgs to open their login page.
 // Only the org URL, a name and an optional username are stored, never a password.
+import {isSalesforceHost, knownHosts} from "./known-hosts.js";
+
 const STORAGE_KEY = "savedOrgs";
 
 let orgs = [];
@@ -163,20 +165,9 @@ function saveOrgSettings(host) {
   }
 }
 
-// Initial list of orgs: the orgs having settings in the extension localStorage (keys "<sfHost>_<setting>":
-// _clientId, _access_token, _customFavicon, ...)
-function orgsFromStoredHosts(keys) {
-  let prefixes = new Set(keys.filter(key => key.indexOf("_") > 0).map(key => key.slice(0, key.indexOf("_")).toLowerCase()));
-  let hosts = new Set();
-  for (let prefix of prefixes) {
-    if (!isSalesforceUrl("https://" + prefix)) {
-      continue;
-    }
-    let host = toLoginHost(prefix);
-    if (!isGenericLoginHost(host)) {
-      hosts.add(host);
-    }
-  }
+// Initial list of orgs: the orgs the user is logged in to or has settings for
+async function initialOrgs() {
+  let hosts = new Set((await knownHosts()).map(toLoginHost).filter(host => !isGenericLoginHost(host)));
   return [...hosts].map(host => {
     let url = "https://" + host;
     return {id: newOrgId(), label: hostLabel(url), url, username: "", landing: ""};
@@ -434,7 +425,7 @@ function getActiveTabUrl() {
 function isSalesforceUrl(url) {
   try {
     let {protocol, hostname} = new URL(url);
-    return protocol == "https:" && /\.(salesforce|force|cloudforce|visualforce|salesforce-setup|sfcrmapps|sfcrmproducts|crmforce)\.(com|mil|cn)(\.mcas\.ms)?$/.test(hostname);
+    return protocol == "https:" && isSalesforceHost(hostname);
   } catch (e) {
     return false;
   }
@@ -574,7 +565,7 @@ Promise.all([loadOrgs(), getActiveTabUrl()]).then(async ([saved, tabUrl]) => {
     orgs = saved;
   } else {
     // First opening: start with the orgs already used with the extension
-    orgs = orgsFromStoredHosts(Object.keys(localStorage));
+    orgs = await initialOrgs();
     await saveOrgs();
   }
   if (tabUrl && isSalesforceUrl(tabUrl)) {

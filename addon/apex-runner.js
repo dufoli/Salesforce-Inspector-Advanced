@@ -8,6 +8,7 @@ import {Editor} from "./editor.js";
 import {ApexAutocompleteModel} from "./apex-autocomplete.js";
 import {ScrollTable, TableModel, RecordTable} from "./record-table.js";
 import {AIAssistant} from "./ai-assistant.js";
+import {enableTraceFlag, debugLogMinutes} from "./trace-flag.js";
 
 class Model extends ApexAutocompleteModel {
   constructor({sfHost, args}) {
@@ -383,53 +384,6 @@ class Model extends ApexAutocompleteModel {
     this.executeStatus = "Stop polling";
     this.isWorking = false;
   }
-  getTraceFlags(DTnow, debugTimeInMs){
-    try {
-      const expirationDate = new Date(DTnow.getTime() + debugTimeInMs);
-      let query = `query/?q=+SELECT+Id,ExpirationDate+FROM+TraceFlag+WHERE+TracedEntityid='${this.userId}'+`
-                  + `AND+DebugLevel.DeveloperName='SFDC_DevConsole'+AND+StartDate<${DTnow.toISOString()}+AND+ExpirationDate<${expirationDate.toISOString()}`;
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/" + query, {method: "GET"});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-  insertTraceFlag(debugLogId, DTnow, debugTimeInMs){
-    try {
-      let newTraceFlag
-          = {
-            TracedEntityId: this.userId,
-            DebugLevelId: debugLogId,
-            LogType: "DEVELOPER_LOG",
-            StartDate: DTnow,
-            ExpirationDate: (DTnow.getTime() + debugTimeInMs),
-
-          };
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/traceflag", {method: "POST", body: newTraceFlag});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-
-  extendTraceFlag(traceFlagId, DTnow, debugTimeInMs){
-    try {
-      let traceFlagToUpdate = {StartDate: DTnow, ExpirationDate: (DTnow.getTime() + debugTimeInMs)};
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/traceflag/" + traceFlagId, {method: "PATCH", body: traceFlagToUpdate});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-  getDebugLog(){
-    try {
-      let query = "query/?q=+SELECT+Id+FROM+DebugLevel+WHERE+DeveloperName='SFDC_DevConsole'";
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/" + query, {method: "GET"});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
   resumePolling() {
     let vm = this; // eslint-disable-line consistent-this
     this.executeStatus = "Polling finished";
@@ -455,29 +409,12 @@ class Model extends ApexAutocompleteModel {
     }
   }
   async enableLogs() {
-    const DTnow = new Date(Date.now());
-    let debugLogTimeMinutes = localStorage.getItem("debugLogTimeMinutes");
-    if (debugLogTimeMinutes == null) {
-      localStorage.setItem("debugLogTimeMinutes", 15);
+    try {
+      await enableTraceFlag(this.sfHost, this.userId, "DEVELOPER_LOG");
+    } catch (e) {
+      console.error("Failed to enable debug logs", e);
     }
-    const debugTimeInMs = debugLogTimeMinutes * 60 * 1000;
-
-    let traceFlags = await this.getTraceFlags(DTnow, debugTimeInMs);
-    /*If an old trace flag is found on the user and with this debug level
-     *Update the trace flag extending the experiation date.
-     */
-    if (traceFlags.size > 0){
-      this.extendTraceFlag(traceFlags.records[0].Id, DTnow, debugTimeInMs);
-    //Else create new trace flag
-    } else {
-      let debugLog = await this.getDebugLog();
-
-      if (debugLog && debugLog.size > 0){
-        this.insertTraceFlag(debugLog.records[0].Id, DTnow, debugTimeInMs);
-      } else {
-        throw new Error('Debug Level with developerName = "SFDC_DevConsole" not found');
-      }
-    }
+    const debugTimeInMs = debugLogMinutes() * 60 * 1000;
     let vm = this; // eslint-disable-line consistent-this
     vm.isWorking = true;
     vm.executeStatus = "Polling logs";

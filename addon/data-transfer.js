@@ -4,6 +4,7 @@ import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {DescribeInfo, copyToClipboard} from "./data-load.js";
 import {HistoryBox} from "./history-box.js";
+import {knownHosts} from "./known-hosts.js";
 import {createImportArgs, soapImport} from "./import-engine.js";
 import {DEFAULT_EXCLUDED_FIELDS, relationshipKey, listChildRelationships, copyableFields, sentFields, objectSkipReason, insertionOrder, lookupKey, buildSobject, buildDeferredUpdate, externalLinks, linkedRecordsToCopy, upsertKeyOptions, matchFieldOptions, matchByExternalId, rememberIds} from "./transfer-plan.js";
 
@@ -110,16 +111,12 @@ class Model {
   }
 
   // Suggests the orgs with a session (cookie) or an OAuth token, sandboxes first
-  loadKnownHosts() {
-    const TOKEN_SUFFIX = "_access__token";
-    let oauthHosts = Object.keys(localStorage).filter(key => key.endsWith(TOKEN_SUFFIX)).map(key => key.slice(0, -TOKEN_SUFFIX.length));
-    chrome.runtime.sendMessage({message: "getSessionHosts"}, cookieHosts => {
-      let hosts = [...new Set([...(cookieHosts || []), ...oauthHosts])].filter(host => host != this.sfHost);
-      this.knownHosts = hosts
-        .map(host => ({host, isSandbox: localStorage.getItem(host + "_isSandbox")}))
-        .sort((a, b) => (a.isSandbox == "true" ? 0 : 1) - (b.isSandbox == "true" ? 0 : 1) || a.host.localeCompare(b.host));
-      this.didUpdate();
-    });
+  async loadKnownHosts() {
+    let hosts = (await knownHosts("_access__token")).filter(host => host != this.sfHost);
+    this.knownHosts = hosts
+      .map(host => ({host, isSandbox: localStorage.getItem(host + "_isSandbox")}))
+      .sort((a, b) => (a.isSandbox == "true" ? 0 : 1) - (b.isSandbox == "true" ? 0 : 1) || a.host.localeCompare(b.host));
+    this.didUpdate();
   }
 
   setStatus(status) {

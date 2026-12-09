@@ -1,5 +1,6 @@
 /* global React ReactDOM */
 import {sfConn, apiVersion, sessionError} from "./inspector.js";
+import {queryActiveTraceFlags, enableTraceFlag, deleteTraceFlags} from "./trace-flag.js";
 import {getAllFieldSetupLinks} from "./setup-links.js";
 import {setupLinks} from "./links.js";
 import {AIAssistant} from "./ai-assistant.js";
@@ -2107,30 +2108,27 @@ class UserDetails extends React.PureComponent {
       return;
     }
     try {
-      let query = "SELECT Id, LogType, DebugLevelId, DebugLevel.DeveloperName, TracedEntityId, ExpirationDate FROM TraceFlag"
-        + " WHERE TracedEntityId = '" + userId + "' AND ExpirationDate > " + new Date().toISOString()
-        + " ORDER BY ExpirationDate DESC";
-      let res = await sfConn.rest("/services/data/v" + apiVersion + "/tooling/query/?q=" + encodeURIComponent(query), {method: "GET"});
+      let activeTraceFlags = await queryActiveTraceFlags(userId);
       // Ignore late responses for a previously selected user
       if (this.props.user?.Id === userId) {
-        this.setState({activeTraceFlags: res.records || []});
+        this.setState({activeTraceFlags});
       }
     } catch (e) {
       console.error("Failed to load trace flags", e);
     }
   }
-  // Runs a trace flag change, then reloads the active trace flags to show the result
+  // Runs a trace flag change returning the active trace flags after it; reloads them only when it fails
   async runDebugLogAction(action, errorLabel) {
     if (this.state.debugLogBusy) {
       return;
     }
     this.setState({debugLogBusy: true});
     try {
-      await action();
+      this.setState({activeTraceFlags: await action()});
     } catch (err) {
       console.error(errorLabel, err);
+      await this.loadActiveTraceFlags();
     }
-    await this.loadActiveTraceFlags();
     this.setState({debugLogBusy: false});
   }
   disableDebugLog(e) {
@@ -2139,9 +2137,10 @@ class UserDetails extends React.PureComponent {
     if (activeTraceFlags.length == 0) {
       return;
     }
-    this.runDebugLogAction(() => Promise.all(activeTraceFlags.map(tf =>
-      sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/TraceFlag/" + tf.Id, {method: "DELETE"})
-    )), "Failed to disable debug log");
+    this.runDebugLogAction(async () => {
+      await deleteTraceFlags(activeTraceFlags);
+      return [];
+    }, "Failed to disable debug log");
   }
   async toggleDebugAura() {
     let {user} = this.props;
@@ -2154,99 +2153,7 @@ class UserDetails extends React.PureComponent {
   }
   enableDebugLog(e) {
     e?.preventDefault();
-    this.runDebugLogAction(() => this.doEnableDebugLog(), "Failed to enable debug log");
-  }
-  async doEnableDebugLog() {
-    let {user} = this.props;
-    const DTnow = new Date(Date.now());
-
-    //Enable debug level and expiration time (minutes) as default parameters.
-    let debugLogDebugLevel = localStorage.getItem(this.sfHost + "_debugLogDebugLevel");
-    if (debugLogDebugLevel == null) {
-      localStorage.setItem(this.sfHost + "_debugLogDebugLevel", "SFDC_DevConsole");
-      debugLogDebugLevel = "SFDC_DevConsole";
-    }
-
-    let debugLogTimeMinutes = localStorage.getItem("debugLogTimeMinutes");
-    if (debugLogTimeMinutes == null) {
-      localStorage.setItem("debugLogTimeMinutes", 15);
-    }
-    let debugTimeInMs = this.getDebugTimeInMs(debugLogTimeMinutes);
-
-    let traceFlags = await this.getTraceFlags(user.Id, DTnow, debugLogDebugLevel, debugTimeInMs);
-    /*If an old trace flag is found on the user and with this debug level
-     *Update the trace flag extending the experiation date.
-     */
-    if (traceFlags.size > 0){
-      await this.extendTraceFlag(traceFlags.records[0].Id, DTnow, debugTimeInMs);
-    //Else create new trace flag
-    } else {
-      let debugLog = await this.getDebugLog(debugLogDebugLevel);
-
-      if (debugLog && debugLog.size > 0){
-        await this.insertTraceFlag(user.Id, debugLog.records[0].Id, DTnow, debugTimeInMs);
-      } else {
-        throw new Error('Debug Level with developerName = "' + debugLogDebugLevel + '" not found');
-      }
-    }
-  }
-
-  getTraceFlags(userId, DTnow, debugLogDebugLevel, debugTimeInMs){
-    try {
-      const expirationDate = new Date(DTnow.getTime() + debugTimeInMs);
-      let query = "query/?q=+SELECT+Id,ExpirationDate+FROM+TraceFlag+"
-                  + "WHERE+TracedEntityid='" + userId + "'+"
-                  + "AND+DebugLevel.DeveloperName='" + debugLogDebugLevel + "'+"
-                  + "AND+StartDate<" + DTnow.toISOString() + "+"
-                  + "AND+ExpirationDate<" + expirationDate.toISOString();
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/" + query, {method: "GET"});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-
-  getDebugLog(debugLogDebugLevel){
-    try {
-      let query = "query/?q=+SELECT+Id+FROM+DebugLevel+"
-                    + "WHERE+DeveloperName='" + debugLogDebugLevel + "'";
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/" + query, {method: "GET"});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-
-  insertTraceFlag(userId, debugLogId, DTnow, debugTimeInMs){
-    try {
-      let newTraceFlag
-          = {
-            TracedEntityId: userId,
-            DebugLevelId: debugLogId,
-            LogType: "USER_DEBUG",
-            StartDate: DTnow,
-            ExpirationDate: (DTnow.getTime() + debugTimeInMs),
-
-          };
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/traceflag", {method: "POST", body: newTraceFlag});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-
-  extendTraceFlag(traceFlagId, DTnow, debugTimeInMs){
-    try {
-      let traceFlagToUpdate = {StartDate: DTnow, ExpirationDate: (DTnow.getTime() + debugTimeInMs)};
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/sobjects/traceflag/" + traceFlagId, {method: "PATCH", body: traceFlagToUpdate});
-    } catch (e){
-      console.error(e);
-      return null;
-    }
-  }
-
-  getDebugTimeInMs(debugLogTimeMinutes){
-    return debugLogTimeMinutes * 60 * 1000;
+    this.runDebugLogAction(async () => [await enableTraceFlag(this.sfHost, this.props.user.Id, "USER_DEBUG")], "Failed to enable debug log");
   }
 
   doSupportLoginAs(user) {

@@ -4,6 +4,7 @@ import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {DescribeInfo} from "./data-load.js";
 import {clearAllCache} from "./cache.js";
+import {storedHosts} from "./known-hosts.js";
 import {createZip, uint8ArrayToBase64} from "./zip-writer.js";
 
 function cleanInputValue(value) {
@@ -647,15 +648,7 @@ class AllHostsColorPickerOption extends React.Component {
   }
 
   getAllHosts() {
-    // Get all hosts from localStorage keys ending with "_customFavicon"
-    let hosts = new Set();
-    for (let i = 0; i < localStorage.length; i++) {
-      let key = localStorage.key(i);
-      if (key && key.endsWith("_customFavicon")) {
-        let host = key.replace("_customFavicon", "");
-        hosts.add(host);
-      }
-    }
+    let hosts = storedHosts("_customFavicon");
     // Always include current host
     if (this.currentHost) {
       hosts.add(this.currentHost);
