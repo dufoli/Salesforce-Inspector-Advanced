@@ -354,9 +354,24 @@ export let sfConn = {
       xhr.send(requestBody);
     });
     if (xhr.status == 200) {
-      let responseBody = xhr.response.querySelector(method + "Response");
-      let parsed = XML.parse(responseBody).result;
-      return parsed;
+      if (method) {
+        let responseBody = xhr.response.querySelector(method + "Response");
+        if (responseBody) {
+          return XML.parse(responseBody).result;
+        }
+      } else {
+        //raw request (Explore API): no method name to look for, return the whole content of the SOAP Body
+        let soapBody = xhr.response && xhr.response.querySelector("Body");
+        let content = soapBody && soapBody.firstElementChild;
+        if (content) {
+          return {[content.localName]: XML.parse(content)};
+        }
+      }
+      let err = new Error();
+      err.name = "SalesforceSoapError";
+      err.detail = xhr.response;
+      err.message = "Unexpected SOAP response" + (method ? ", " + method + "Response not found" : "");
+      throw err;
     } else {
       console.error("Received error response from Salesforce SOAP API", xhr);
       let err = new Error();
