@@ -406,6 +406,13 @@ export function createConnection() {
 
 class XML {
   static stringify({name, attributes, value}) {
+    //elements are created in the namespace of their prefix (the default namespace when unprefixed), as declared on the root element,
+    //so that the serializer does not undeclare the default namespace with xmlns="" on each child element
+    function createElement(key) {
+      let separator = key.indexOf(":");
+      let namespace = doc.documentElement.lookupNamespaceURI(separator < 0 ? null : key.substring(0, separator));
+      return namespace ? doc.createElementNS(namespace, key) : doc.createElement(key);
+    }
     function buildRequest(el, params) {
       if (params == null) {
         el.setAttribute("xsi:nil", "true");
@@ -423,12 +430,12 @@ class XML {
             // ignore
           } else if (Array.isArray(value)) {
             for (let element of value) {
-              let x = doc.createElement(key);
+              let x = createElement(key);
               buildRequest(x, element);
               el.appendChild(x);
             }
           } else {
-            let x = doc.createElement(key);
+            let x = createElement(key);
             buildRequest(x, value);
             el.appendChild(x);
           }
@@ -439,7 +446,7 @@ class XML {
     }
     let doc = new DOMParser().parseFromString("<" + name + attributes + "/>", "text/xml");
     buildRequest(doc.documentElement, value);
-    return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(doc).replace(/ xmlns=""/g, "");
+    return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(doc);
   }
 
   static parse(element) {
