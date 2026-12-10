@@ -105,10 +105,18 @@ export let sfConn = {
     }
     const IS_SANDBOX = "isSandbox";
     if (this.sessionId && localStorage.getItem(sfHost + "_" + IS_SANDBOX) == null) {
-      this.rest("/services/data/v" + apiVersion + "/query/?q=SELECT+IsSandbox,+InstanceName+FROM+Organization").then(res => {
-        localStorage.setItem(sfHost + "_" + IS_SANDBOX, res.records[0].IsSandbox);
-        localStorage.setItem(sfHost + "_orgInstance", res.records[0].InstanceName);
-      });
+      //awaited so that pages built right after getSession read the flag on first load (only one call per org, then cached)
+      try {
+        let res = await this.rest("/services/data/v" + apiVersion + "/query/?q=SELECT+IsSandbox,+InstanceName+FROM+Organization", {logErrors: false});
+        let org = res && res.records && res.records[0];
+        if (org) {
+          localStorage.setItem(sfHost + "_" + IS_SANDBOX, org.IsSandbox);
+          localStorage.setItem(sfHost + "_orgInstance", org.InstanceName);
+        }
+      } catch (e) {
+        //not blocking: the page loads anyway and the probe is retried on the next getSession
+        console.warn("Could not detect if the org is a sandbox", e);
+      }
     }
   },
 

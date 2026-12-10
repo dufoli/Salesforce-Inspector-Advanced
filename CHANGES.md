@@ -4,6 +4,10 @@
 - Debug logs: the popup "Enable Logs", Apex Runner and Apex Code share the same trace flag handling. An active trace flag lasting long enough is kept; otherwise the trace flag of the user is extended (or created) with the debug level and the duration of the options. Apex Runner now uses the "Debug Log Debug Level" option instead of always `SFDC_DevConsole`, and shows an error instead of polling for logs when the trace flag cannot be set
 - Org launcher: on first opening, the list also suggests the orgs you are logged in to, not only the orgs having settings in the extension
 - Log viewer: the body of an Apex class is loaded once per log, selecting it again no longer queries it
+- API errors: the Salesforce error message is shown when the response is not a list of errors (text, OAuth or Bulk API 2.0 errors) instead of only "HTTP error"; an expired session no longer fails with an empty message or a script error on pages reading raw text or XML (log body, Explore API); REST errors are logged in the console again, except where logging is disabled
+- User info: a failed request (network error, expired session) is retried by the next caller instead of failing until the page is reloaded
+- Sandbox detection: on the first opening of an org, the page waits for the sandbox check, so a sandbox is no longer shown with the production background; a failed check no longer raises an unhandled error
+- Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43
 
