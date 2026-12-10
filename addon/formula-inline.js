@@ -164,6 +164,8 @@ function attachFormulaToggle(sfHost, textarea, enabled) {
     let args = new URLSearchParams({host: sfHost, embedded: "1", object: objectHint, recordId});
     iframe = document.createElement("iframe");
     iframe.className = "insext-formula-frame";
+    // the Copy button of the editor writes to the clipboard from this cross-origin iframe
+    iframe.allow = "clipboard-write";
     iframe.src = chrome.runtime.getURL("formula-helper.html") + "?" + args;
     // Measured before hiding anything: the textarea may already be hidden by another editor
     // (offsetWidth 0), then that editor gives the width the user is used to.

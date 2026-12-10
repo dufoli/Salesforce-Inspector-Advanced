@@ -11,6 +11,8 @@
 - OAuth login: when the access token of the External Client App has expired or was revoked, the extension uses the Salesforce session of the browser if you are logged in to the org, instead of failing until a new token is generated; the "Generate New Token" banner is shown only when no session works
 - Explore API: a SOAP request answered successfully now shows its response instead of failing with a script error
 - Data import and SOAP calls: a value containing ` xmlns=""` (e.g. an XML snippet in a text field) is no longer silently altered when sent to Salesforce
+- Result table: the types of relationship columns (e.g. `CreatedBy.Name`) are no longer lost when the related object was being described at the same time, and finding the columns no longer hangs when a related object is not accessible
+- Formula editor in Setup: the Copy button now copies the formula (it failed silently inside the Salesforce page), and shows "Copy failed" when the copy does not work
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

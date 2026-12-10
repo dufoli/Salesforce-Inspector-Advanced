@@ -504,9 +504,9 @@ class Model {
     this.didUpdate();
   }
 
-  copyResult() {
-    copyToClipboard(this.editor ? this.editor.value : "");
-    this.copyStatus = "Copied!";
+  async copyResult() {
+    let copied = await copyToClipboard(this.editor ? this.editor.value : "");
+    this.copyStatus = copied ? "Copied!" : "Copy failed";
     this.didUpdate();
     setTimeout(() => {
       this.copyStatus = "";

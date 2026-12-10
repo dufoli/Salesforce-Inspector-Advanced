@@ -101,13 +101,26 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
     //    "loadfailed": Downloading of describe info for the object failed
     //    "ready": Describe info is available
     // - sobjectDescribe: contains a DescribeSObjectResult if the object exists and has been loaded
+    // onUpdate, if given, is called exactly once: with the DescribeSObjectResult, or with null if the object is not found or its describe fails
     describeSobject(useToolingApi, sobjectName, onUpdate) {
       let apiDescribes = getGlobal(useToolingApi);
       if (!apiDescribes.sobjects) {
+        if (onUpdate) {
+          if (apiDescribes.global.globalStatus == "loading") {
+            //call again once the global describe is loaded, to find the object in it
+            let retry = () => this.describeSobject(useToolingApi, sobjectName, onUpdate);
+            apiDescribes.global.promise.then(retry, retry);
+          } else {
+            onUpdate(null);
+          }
+        }
         return {sobjectStatus: apiDescribes.global.globalStatus, sobjectDescribe: null};
       }
       let sobjectInfo = apiDescribes.sobjects.get(sobjectName.toLowerCase());
       if (!sobjectInfo) {
+        if (onUpdate) {
+          onUpdate(null);
+        }
         return {sobjectStatus: "notfound", sobjectDescribe: null};
       }
       if (sobjectInfo.sobject.sobjectStatus == "pending") {
@@ -127,6 +140,10 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
           }
         });
         spinFor(sobjectInfo.sobject.promise);
+      } else if (onUpdate && sobjectInfo.sobject.sobjectStatus == "loading") {
+        //describe already requested by another caller: wait for it instead of answering null
+        let notify = () => onUpdate(sobjectInfo.sobject.sobjectDescribe);
+        sobjectInfo.sobject.promise.then(notify, notify);
       } else if (onUpdate){
         onUpdate(sobjectInfo.sobject.sobjectDescribe);
       }
@@ -187,7 +204,7 @@ export function soqlString(value) {
 
 // Convert a 2D table array to HTML table string
 // @param table: Array of rows, where first row is header: [[header1, header2, ...], [row1col1, row1col2, ...], ...]
-// @param maxRows: Maximum number of rows (excluding header) to include in HTML. Returns null if exceeded.
+// Callers limit the number of rows (1000), a larger copy only puts the text in the clipboard
 export function tableToHtml(table) {
   if (!table || table.length === 0) {
     return null;
@@ -240,11 +257,22 @@ export function recordTableToArray(recordTable) {
   return visibleTable.map(row => row.map(cell => recordTable.cellToString ? recordTable.cellToString(cell) : String(cell == null ? "" : cell)));
 }
 
+// Unit tests run the pages in an iframe of test-framework.html, and read the result from it.
+// Reading a property of a cross-origin parent (e.g. a page embedded in Salesforce) throws a SecurityError.
+function isInUnitTest() {
+  try {
+    return Boolean(parent && parent.isUnitTest);
+  } catch (e) {
+    return false;
+  }
+}
+
 // Copy text to the clipboard, without rendering it, since rendering is slow.
+// Returns true if the text was copied.
 export async function copyToClipboard(value, html = null) {
-  if (parent && parent.isUnitTest) { // for unit tests
+  if (isInUnitTest()) { // for unit tests
     parent.testClipboardValue = value;
-    return;
+    return true;
   }
   if (navigator.clipboard && window.ClipboardItem) {
     try {
@@ -256,7 +284,7 @@ export async function copyToClipboard(value, html = null) {
       await navigator.clipboard.write([
         new ClipboardItem(clipboardItems)
       ]);
-      return;
+      return true;
     } catch (e) {
       console.warn("Clipboard API failed, fallback to execCommand", e);
     }
@@ -283,6 +311,7 @@ export async function copyToClipboard(value, html = null) {
     if (!success) {
       alert("Copy failed");
     }
+    return success;
   } finally {
     document.body.removeChild(temp);
   }
