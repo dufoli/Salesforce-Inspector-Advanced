@@ -65,6 +65,7 @@ export let sfConn = {
     }
     sfHost = getMyDomain(sfHost);
     this.instanceHostname = sfHost;
+    this.otherOrg = !isMainConnection;
     if (codeParam) {
       try {
         const codeVerifier = localStorage.getItem(sfHost + "_codeVerifier");
@@ -96,8 +97,7 @@ export let sfConn = {
       if (oldToken) {
         this.sessionId = oldToken;
       } else {
-        let message = await new Promise(resolve =>
-          currentBrowser.runtime.sendMessage({message: "getSession", sfHost, otherOrg: !isMainConnection}, resolve));
+        let message = await this.getCookieSession(sfHost);
         if (message) {
           this.instanceHostname = getMyDomain(message.hostname);
           this.sessionId = message.key;
@@ -123,7 +123,16 @@ export let sfConn = {
     }
   },
 
-  async rest(url, {logErrors = true, method = "GET", api = "normal", body = undefined, bodyType = "json", responseType = "json", headers = {}, progressHandler = null, withoutCache = false} = {}) {
+  // Session from the cookie of the org, read by the background page
+  getCookieSession(sfHost) {
+    return new Promise(resolve =>
+      currentBrowser.runtime.sendMessage({message: "getSession", sfHost, otherOrg: this.otherOrg}, resolve));
+  },
+
+  async rest(url, options = {}) {
+    //options are kept as given, to replay the request with another session
+    let {logErrors = true, method = "GET", api = "normal", body = undefined, bodyType = "json", responseType = "json", headers = {}, progressHandler = null, withoutCache = false} = options;
+    const requestUrl = url;
     if (!this.instanceHostname) {
       throw new Error("Instance Hostname not found");
     }
@@ -199,6 +208,17 @@ export let sfConn = {
       const ACCESS_TOKEN = "_access__token";
       let oldToken = localStorage.getItem(this.instanceHostname + ACCESS_TOKEN);
       if (oldToken){
+        if (this.sessionId == oldToken) {
+          //the stored OAuth token is rejected (expired or revoked): use the session cookie if the user is logged in to the org.
+          //The token is kept (data transfer lists the orgs with a token, and the banner is still shown if the cookie fails too)
+          let cookieSession = await this.getCookieSession(this.instanceHostname);
+          if (cookieSession && cookieSession.key && cookieSession.key != oldToken) {
+            console.warn("OAuth access token rejected (" + error + "), using the session cookie instead");
+            this.instanceHostname = getMyDomain(cookieSession.hostname);
+            this.sessionId = cookieSession.key;
+            return this.rest(requestUrl, options);
+          }
+        }
         sessionError = error;
         showInvalidTokenBanner();
       }

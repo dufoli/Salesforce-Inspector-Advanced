@@ -8,6 +8,7 @@
 - User info: a failed request (network error, expired session) is retried by the next caller instead of failing until the page is reloaded
 - Sandbox detection: on the first opening of an org, the page waits for the sandbox check, so a sandbox is no longer shown with the production background; a failed check no longer raises an unhandled error
 - OAuth login: when getting the access token fails, the page shows the error instead of staying blank, and the authorization code is removed from the URL so that a reload no longer sends it again
+- OAuth login: when the access token of the External Client App has expired or was revoked, the extension uses the Salesforce session of the browser if you are logged in to the org, instead of failing until a new token is generated; the "Generate New Token" banner is shown only when no session works
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43
