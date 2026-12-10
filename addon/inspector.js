@@ -59,7 +59,8 @@ export let sfConn = {
     const params = new URLSearchParams(url.search);
     const codeParam = isMainConnection ? params.get("code") : null;
     const stateParam = isMainConnection ? params.get("state") : null;
-    if (stateParam) {
+    //state carries the host of the OAuth flow, it is only trusted together with an authorization code
+    if (codeParam && stateParam) {
       sfHost = decodeURIComponent(stateParam);
     }
     sfHost = getMyDomain(sfHost);
@@ -177,13 +178,13 @@ export let sfConn = {
     if (xhr.status >= 200 && xhr.status < 300) {
       return xhr.response;
     } else if (xhr.status == 0) {
-      if (!logErrors) { console.error("Received no response from Salesforce REST API", xhr); }
+      if (logErrors) { console.error("Received no response from Salesforce REST API", xhr); }
       let err = new Error();
       err.name = "SalesforceRestError";
       err.message = "Network error, offline or timeout";
       throw err;
     } else if (xhr.status == 401) {
-      let error = xhr.response.length > 0 ? xhr.response[0].message : "New access token needed";
+      let error = Array.isArray(xhr.response) && xhr.response.length > 0 && xhr.response[0].message ? xhr.response[0].message : "New access token needed";
       const ACCESS_TOKEN = "_access__token";
       let oldToken = localStorage.getItem(this.instanceHostname + ACCESS_TOKEN);
       if (oldToken){
@@ -205,14 +206,18 @@ export let sfConn = {
       err.message = "URI Too Long";
       throw err;
     } else {
-      if (!logErrors) { console.error("Received error response from Salesforce REST API", xhr); }
+      if (logErrors) { console.error("Received error response from Salesforce REST API", xhr); }
       let err = new Error();
       err.name = "SalesforceRestError";
       err.detail = xhr.response;
       if (Array.isArray(err.detail)) {
         err.message = err.detail.map(err => `${err.errorCode}: ${err.message}${err.fields && err.fields.length > 0 ? ` [${err.fields.join(", ")}]` : ""}`).join("\n");
-      } else if (!err.message) {
+      } else if (xhr.response == null || xhr.response === "") {
         err.message = "HTTP error " + xhr.status + " " + xhr.statusText;
+      } else if (typeof xhr.response == "string") {
+        err.message = xhr.response;
+      } else if (xhr.response instanceof Document) {
+        err.message = "HTTP error " + xhr.status + " " + xhr.statusText + "\n" + new XMLSerializer().serializeToString(xhr.response);
       } else {
         err.message = JSON.stringify(xhr.response);
       }
@@ -283,7 +288,11 @@ export let sfConn = {
   // Shared by the page header and the page model, so the user info is requested only once per page
   getUserInfo() {
     if (!this.userInfoPromise) {
-      this.userInfoPromise = this.soap(this.wsdl(apiVersion, "Partner"), "getUserInfo", {});
+      //do not cache a failure, so the next caller can retry
+      this.userInfoPromise = this.soap(this.wsdl(apiVersion, "Partner"), "getUserInfo", {}).catch(e => {
+        this.userInfoPromise = null;
+        throw e;
+      });
     }
     return this.userInfoPromise;
   },
