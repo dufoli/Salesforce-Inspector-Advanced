@@ -7,6 +7,7 @@
 - API errors: the Salesforce error message is shown when the response is not a list of errors (text, OAuth or Bulk API 2.0 errors) instead of only "HTTP error"; an expired session no longer fails with an empty message or a script error on pages reading raw text or XML (log body, Explore API); REST errors are logged in the console again, except where logging is disabled
 - User info: a failed request (network error, expired session) is retried by the next caller instead of failing until the page is reloaded
 - Sandbox detection: on the first opening of an org, the page waits for the sandbox check, so a sandbox is no longer shown with the production background; a failed check no longer raises an unhandled error
+- OAuth login: when getting the access token fails, the page shows the error instead of staying blank, and the authorization code is removed from the URL so that a reload no longer sends it again
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

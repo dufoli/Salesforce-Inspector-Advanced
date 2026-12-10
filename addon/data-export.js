@@ -981,7 +981,7 @@ class Model {
       sobjectName,
       title: sobjectName + " aggregate fields suggestions:",
       results: new Enumerable(sobjectDescribe.fields)
-        .filter(field => field.type != "address" && field.type != "reference"  && field.type != "location")
+        .filter(field => field.type != "address" && field.type != "reference" && field.type != "location")
         .filter(field => field.name.toLowerCase().includes(searchTerm.toLowerCase()) || field.label.toLowerCase().includes(searchTerm.toLowerCase()))
         .map(field => ({value: field.name, title: field.label, suffix: " { }", nestOffset: field.name.length + 3, rank: 1, autocompleteType: "fieldName", dataType: field.type}))
         .toArray()
@@ -3414,11 +3414,18 @@ class App extends React.Component {
 {
   let args = new URLSearchParams(location.search);
   let sfHost = args.get("host");
-  //oauth2 server flow with state parameter
-  if (!sfHost && args.has("state")) {
+  //oauth2 server flow with state parameter (trusted only with an authorization code, as in sfConn.getSession)
+  if (!sfHost && args.has("code") && args.has("state")) {
     sfHost = decodeURIComponent(args.get("state"));
   }
-  sfConn.getSession(sfHost).then(() => {
+  sfConn.getSession(sfHost).catch(error => {
+    //without a session the page cannot be built: show why instead of a blank page
+    console.error(error);
+    let message = document.createElement("p");
+    message.textContent = "Cannot connect to Salesforce: " + (error && error.message ? error.message : error);
+    document.getElementById("root").appendChild(message);
+    throw error;
+  }).then(() => {
     let root = document.getElementById("root");
     let model = new Model({sfHost, args});
     model.reactCallback = cb => {

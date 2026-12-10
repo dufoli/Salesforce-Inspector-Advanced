@@ -66,28 +66,31 @@ export let sfConn = {
     sfHost = getMyDomain(sfHost);
     this.instanceHostname = sfHost;
     if (codeParam) {
-      const codeVerifier = localStorage.getItem(sfHost + "_codeVerifier");
-      if (!codeVerifier) {
-        throw new Error("Code verifier not found. Please authenticate again.");
-      }
-      const redirectUri = `${browser}-extension://${chrome.i18n.getMessage("@@extension_id")}/data-export.html`;
+      try {
+        const codeVerifier = localStorage.getItem(sfHost + "_codeVerifier");
+        if (!codeVerifier) {
+          throw new Error("Code verifier not found. Please authenticate again.");
+        }
+        const redirectUri = `${browser}-extension://${chrome.i18n.getMessage("@@extension_id")}/data-export.html`;
 
-      const formBody = `grant_type=authorization_code&code=${encodeURIComponent(codeParam)}&code_verifier=${encodeURIComponent(codeVerifier)}&client_id=${this.getClientId(sfHost)}&redirect_uri=${encodeURIComponent(redirectUri)}`;
-      const tokenResponse = await fetch(`https://${sfHost}/services/oauth2/token`, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: formBody});
-      const data = await tokenResponse.json();
-      if (!tokenResponse.ok) {
-        throw new Error(data.error_description ?? "Failed to get access token");
+        const formBody = `grant_type=authorization_code&code=${encodeURIComponent(codeParam)}&code_verifier=${encodeURIComponent(codeVerifier)}&client_id=${this.getClientId(sfHost)}&redirect_uri=${encodeURIComponent(redirectUri)}`;
+        const tokenResponse = await fetch(`https://${sfHost}/services/oauth2/token`, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: formBody});
+        const data = await tokenResponse.json();
+        if (!tokenResponse.ok) {
+          throw new Error(data.error_description ?? "Failed to get access token");
+        }
+        const accessToken = data.access_token;
+        localStorage.setItem(sfHost + "_" + ACCESS_TOKEN, accessToken);
+        this.sessionId = accessToken;
+        localStorage.removeItem(sfHost + "_codeVerifier");
+      } finally {
+        //remove from browser history the state and code param, also on failure: a code is single use, a reload must not send it again
+        params.delete("code");
+        params.delete("state");
+        params.set("host", sfHost);
+        url.search = params.toString();
+        history.replaceState(null, document.title, url);
       }
-      const accessToken = data.access_token;
-      localStorage.setItem(sfHost + "_" + ACCESS_TOKEN, accessToken);
-      this.sessionId = accessToken;
-      localStorage.removeItem(sfHost + "_codeVerifier");
-      //remove from browser history the state and code param to avoid reuse with nav
-      params.delete("code");
-      params.delete("state");
-      params.append("host", sfHost);
-      url.search = params.toString();
-      history.replaceState(null, document.title, url);
     } else {
       const oldToken = localStorage.getItem(sfHost + "_" + ACCESS_TOKEN);
       if (oldToken) {
