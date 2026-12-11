@@ -13,6 +13,11 @@
 - Data import and SOAP calls: a value containing ` xmlns=""` (e.g. an XML snippet in a text field) is no longer silently altered when sent to Salesforce
 - Result table: the types of relationship columns (e.g. `CreatedBy.Name`) are no longer lost when the related object was being described at the same time, and finding the columns no longer hangs when a related object is not accessible
 - Formula editor in Setup: the Copy button now copies the formula (it failed silently inside the Salesforce page), and shows "Copy failed" when the copy does not work
+- Data Export: renaming or tagging a saved query no longer damages it in the history, which could leave the page blank on every opening (damaged entries are repaired)
+- Data Export: clicking in "Filter Results" before running a query or after an error no longer blanks the page
+- Data Export: a batch size of 0 or empty no longer freezes the tab, the export shows an error instead
+- Data Export: "Format Query" no longer cuts the query at a character it does not know (e.g. `LAST_N_DAYS:30`, `-5`, `''`), can be undone, and does nothing on GraphQL queries
+- Data Export: the autocomplete no longer fails after an operator following a function, e.g. `HAVING COUNT(Id) > `
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

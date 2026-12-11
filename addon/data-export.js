@@ -62,6 +62,16 @@ class Model {
     this.queryHistory = new QueryHistory("insextQueryHistory", 100, compare, sort);
     this.selectedHistoryEntry = null;
     this.savedHistory = new QueryHistory("insextSavedQueryHistory", 50, compare, sort);
+    //renaming or tagging a query in a previous version stored its display object, with the query in value and no query: repair these entries
+    for (let history of [this.queryHistory, this.savedHistory]) {
+      let list = history.list
+        .map(entry => (typeof entry.query != "string" && typeof entry.value == "string" ? this.toStoredQuery(entry, entry) : entry))
+        .filter(entry => typeof entry.query == "string");
+      if (list.length != history.list.length || list.some((entry, index) => entry !== history.list[index])) {
+        localStorage[history.storageKey] = JSON.stringify(list);
+        history.list = list;
+      }
+    }
     this.selectedSavedEntry = null;
     this.expandAutocomplete = false;
     this.expandSavedOptions = false;
@@ -1625,6 +1635,15 @@ class Model {
     let isBooleanOperator = isAfterWhere && !isAfterOrderBy && !isAfterGroupBy && !isFieldValue && !isOperator && query.substring(0, selStart).match(/(\s*[<>=!]+|(?:\s+not)?\s+(includes|excludes|in)\s*\(|\s+like)\s*\(?(?:[^,]*,)*('?[^'\s]*'?)\s+$/i);
 
     if (isFieldValue) {
+      if (!fieldName) {
+        //the operator follows an expression (e.g. COUNT(Id) > ), not a field: no value to suggest
+        vm.autocompleteResults = {
+          sobjectName,
+          title: "Value:",
+          results: []
+        };
+        return;
+      }
       //check if fieldname is polymorphique field
       if (fieldName.toLowerCase() == "type"
         && contextPath != null
@@ -2107,7 +2126,8 @@ class Model {
     return false;
   }
   nextWord(sentence, ctx) {
-    let regex = /^\s*([a-z0-9_.]+|'[^']+'|,|\(|\)|[<>!]=?|=)/i;
+    //string literals may be empty and contain escaped quotes ('', 'O\'Brien')
+    let regex = /^\s*([a-z0-9_.]+|'(?:[^'\\]|\\.)*'|,|\(|\)|[<>!]=?|=)/i;
     if (!sentence) {
       ctx.value = "";
       ctx.pos++;
@@ -2191,12 +2211,31 @@ class Model {
     return result;
   }
 
+  // Like nextWord, but a character it does not know (e.g. ":" in LAST_N_DAYS:30, "*", "-", "%") is returned as a token
+  // instead of ending the query, with raw = true and spaceBefore telling if it was preceded by a space in the query
+  nextFormatToken(query, ctx) {
+    let start = ctx.pos;
+    let rest = query.substring(start);
+    ctx.spaceBefore = /^\s/.test(rest);
+    this.nextWord(query, ctx);
+    ctx.raw = false;
+    if (!ctx.value) {
+      let unknown = /^\s*(\S)/.exec(rest);
+      if (unknown) {
+        ctx.value = unknown[1];
+        ctx.pos = start + unknown[0].length;
+        ctx.raw = true;
+      }
+    }
+  }
+
   formatQuery(query) {
     let ctx = {value: "", pos: 0};
     let formatedQuery = "";
-    this.nextWord(query, ctx);
+    this.nextFormatToken(query, ctx);
     let fieldCount = 0;
     let indent = 0;
+    let previousRaw = false;
     while (ctx.value) {
       switch (ctx.value.toLowerCase()){
         case "select":
@@ -2242,10 +2281,12 @@ class Model {
           formatedQuery += "\n" + "  ".repeat(indent) + ctx.value.toUpperCase();
           break;
         default:
-          formatedQuery += (fieldCount ? " " : "") + ctx.value;
+          //next to an unknown character, keep the spacing of the query (LAST_N_DAYS:30 must stay in one piece)
+          formatedQuery += (fieldCount && ((!ctx.raw && !previousRaw) || ctx.spaceBefore) ? " " : "") + ctx.value;
           break;
       }
-      this.nextWord(query, ctx);
+      previousRaw = ctx.raw;
+      this.nextFormatToken(query, ctx);
     }
     return formatedQuery;
   }
@@ -2403,6 +2444,8 @@ class Model {
     return finalQuery;
   }
   sliceArrayIntoGroups(arr, size) {
+    //a size below 1 would never move forward
+    size = Math.max(1, Math.floor(+size) || 1);
     let step = 0;
     let sliceArr = [];
     let len = arr.length;
@@ -2554,6 +2597,13 @@ class Model {
       });
     }
     if (vm.variableData && vm.variableData.length > 0) {
+      if (vm.batchSizeError()) {
+        vm.isWorking = false;
+        vm.exportStatus = "Error";
+        vm.exportError = "Batch size: " + vm.batchSizeError();
+        vm.updatedExportedData();
+        return;
+      }
       vm.spinFor(Promise.all(vm.sliceArrayIntoGroups(vm.variableData, vm.batchSize).map(range => {
         let subquery = query.replace("$1", range.join(","));
         return batchHandler(vm.callRest(subquery))
@@ -2881,15 +2931,29 @@ class Model {
       return;
     }
   }
+  // The suggestions of the HistoryBox are display objects (value, label, position, type...):
+  // store the entry with the shape read by getHistory ({query, name, useToolingApi, apiType, tags})
+  toStoredQuery(history, stored) {
+    let entry = Object.assign({}, stored, {query: history.value, useToolingApi: history.useToolingApi, apiType: history.apiType, tags: history.tags || []});
+    if (history.type === "saved" && history.name) {
+      entry.name = history.name;
+    } else {
+      delete entry.name;
+    }
+    for (let displayKey of ["value", "label", "favorite", "position", "type"]) {
+      delete entry[displayKey];
+    }
+    return entry;
+  }
   updateHistoryItem(history) {
     // Use position and type from history object to find and update the item
     if (history.type === "saved") {
-      this.savedHistory.update(history.position, history);
+      this.savedHistory.update(history.position, this.toStoredQuery(history, this.savedHistory.list[history.position]));
     } else if (history.type === "template") {
       this.queryTemplates[history.position] = history.value;
       localStorage.setItem("queryTemplates", JSON.stringify(this.queryTemplates));
     } else if (history.type === "history") {
-      this.queryHistory.update(history.position, history);
+      this.queryHistory.update(history.position, this.toStoredQuery(history, this.queryHistory.list[history.position]));
     } else {
       console.error("Invalid history type:", history.type);
     }
@@ -3035,7 +3099,12 @@ class App extends React.Component {
   }
   onFormatQuery() {
     let {model} = this.props;
+    //the formatter only knows SOQL/SOSL keywords
+    if (model.isGraphMode()) {
+      return;
+    }
     model.editor.value = model.formatQuery(model.editor.value);
+    model.editHistory.record();
     model.didUpdate();
   }
   onQueryPlan(){
@@ -3181,7 +3250,7 @@ class App extends React.Component {
   }
   getSearchFields() {
     let {model} = this.props;
-    let fields = model.exportedData.header.slice(1).map(h => ({label: h, value: h}));
+    let fields = (model.exportedData ? model.exportedData.header.slice(1) : []).map(h => ({label: h, value: h}));
     fields.unshift({label: "(All Fields)", value: ""});
     return fields;
   }
@@ -3331,7 +3400,7 @@ class App extends React.Component {
             model.tableModel.editedRows.values().some(r => r.values().some(cell => (cell.dataEditValue != null))) ? h("button", {onClick: this.onSaveAll, title: "Save all edited records", className: "highlighted"}, "Save all") : null
           ),
           h("div", {className: "result-filter-box flex-right", title: model.resultsFilterField ? resultFilterValue : ""},
-            model.searchHasFocus && model.exportedData.header.length ? h("div", {},
+            model.searchHasFocus && model.exportedData && model.exportedData.header.length ? h("div", {},
               h("select", {className: "select-control", title: "Fields", value: model.resultsFilterField, onChange: this.onSearchSelectField, onBlur: this.onSearchBlur},
                 this.getSearchFields().map(f =>
                   h("option", {key: f.value, value: f.value}, f.label)
