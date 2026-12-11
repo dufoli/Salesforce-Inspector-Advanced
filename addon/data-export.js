@@ -87,6 +87,7 @@ class Model {
     this.autocompleteState = "";
     this.autocompleteProgress = {};
     this.exportProgress = {};
+    this.exportStopped = false;
     this.queryName = "";
     this.suggestionTop = 0;
     this.suggestionLeft = 0;
@@ -2487,6 +2488,13 @@ class Model {
     exportedData.sfHost = vm.sfHost;
     vm.initPerf();
     let query = this.cleanupQuery(vm.editor.value, vm);
+    //read once: the editor can be changed while the export runs
+    let queryText = vm.editor.value;
+    let queryMethod = vm.getQueryMethod();
+    let searchMode = queryMethod == "search";
+    let graphMode = queryMethod == "graphql";
+    let graphqlErrors = [];
+    vm.exportStopped = false;
     vm.columnIndex = this.extractColumnFromQuery(query);
     function onError(error) {
       console.error(error);
@@ -2514,20 +2522,27 @@ class Model {
           return {records: [], searchRecords: [], data: {uiapi: {query: {}}}, done: true, totalSize: -1, aborted: true};
         }
         throw err;
-      }).then(async data => {
-        let total;
-        let recs;
-        if (vm.isSearchMode()) {
-          await exportedData.addToTable(data.searchRecords);
-          recs = exportedData.records.length;
-          total = exportedData.totalSize;
-        } else if (vm.isGraphMode()) {
+      }).then(data => {
+        if (graphMode && !data.aborted) {
+          let messages = (data.errors || []).map(error => error.message);
           if (!data.data || !data.data.uiapi) {
             //GraphQL errors come with a 200 status, and no data when the query is invalid
-            let err = new Error((data.errors || []).map(error => error.message).join("\n") || "No data in the GraphQL response");
+            let err = new Error(messages.join("\n") || "No data in the GraphQL response");
             err.name = "SalesforceRestError";
             throw err;
           }
+          //partial data: some fields failed, keep the messages to show them with the result
+          graphqlErrors.push(...messages);
+        }
+        return data;
+      }).then(async data => {
+        let total;
+        let recs;
+        if (searchMode) {
+          await exportedData.addToTable(data.searchRecords);
+          recs = exportedData.records.length;
+          total = exportedData.totalSize;
+        } else if (graphMode) {
           let records = [];
           //uiapi.query gives records, uiapi.aggregate gives the aggregated values of each group
           for (const mode of ["query", "aggregate"]) {
@@ -2552,7 +2567,8 @@ class Model {
             total = exportedData.totalSize;
           }
         }
-        if (!vm.isSearchMode() && !vm.isGraphMode() && !data.done) {
+        let stopped = data.aborted || vm.exportStopped;
+        if (!searchMode && !graphMode && !data.done && !stopped) {
           let pr = batchHandler(sfConn.rest(data.nextRecordsUrl, {progressHandler: vm.exportProgress}), batchInfo);
           vm.isWorking = true;
           vm.exportStatus = `Exporting... Completed ${recs} of ${total} record${s(total)}.`;
@@ -2563,7 +2579,7 @@ class Model {
           vm.didUpdate();
           return pr;
         }
-        if (batchInfo && batchInfo.index < batchInfo.count - 1 && !data.aborted) {
+        if (batchInfo && batchInfo.index < batchInfo.count - 1 && !stopped) {
           //more batches to run: the export is not finished
           vm.isWorking = true;
           vm.exportStatus = `Exporting... Completed batch ${batchInfo.index + 1} of ${batchInfo.count}, ${recs} record${s(recs)}.`;
@@ -2571,10 +2587,11 @@ class Model {
           vm.exportedData = exportedData;
           vm.markPerf();
           vm.updatedExportedData();
+          vm.didUpdate();
           return null;
         }
         //save query with comments
-        vm.queryHistory.add({query: vm.editor.value, useToolingApi: exportedData.isTooling, apiType: vm.apiType});
+        vm.queryHistory.add({query: queryText, useToolingApi: exportedData.isTooling, apiType: vm.apiType});
         if (recs == 0) {
           vm.isWorking = false;
           vm.exportStatus = "No data exported." + (total > 0 ? ` ${total} record${s(total)}.` : "");
@@ -2585,7 +2602,9 @@ class Model {
           return null;
         }
         vm.isWorking = false;
-        vm.exportStatus = `Exported ${recs}${recs !== total ? (" of " + total) : ""} record${s(recs)}`;
+        vm.exportStatus = `Exported ${recs}${recs !== total ? (" of " + total) : ""} record${s(recs)}`
+          + (stopped ? ". Stopped." : "")
+          + (graphqlErrors.length > 0 ? ". GraphQL errors: " + graphqlErrors.join(" | ") : "");
         vm.exportError = null;
         vm.exportedData = exportedData;
         vm.markPerf();
@@ -2629,14 +2648,14 @@ class Model {
         for (let index = 0; index < batches.length; index++) {
           let subquery = query.replace("$1", batches[index].join(","));
           let totalBefore = Math.max(exportedData.totalSize, 0);
-          await batchHandler(vm.callRest(subquery), {index, count: batches.length, totalBefore}).catch(onError);
-          if (!vm.isWorking) {
+          await batchHandler(vm.callRest(subquery, queryMethod), {index, count: batches.length, totalBefore}).catch(onError);
+          if (!vm.isWorking || vm.exportStopped) {
             break; // stopped, or failed
           }
         }
       })());
     } else {
-      vm.spinFor(batchHandler(vm.callRest(query))
+      vm.spinFor(batchHandler(vm.callRest(query, queryMethod))
         .catch(onError));
     }
 
@@ -2699,6 +2718,8 @@ class Model {
     }
   }
   stopExport() {
+    //checked between pages and batches: aborting only cancels the request in progress
+    this.exportStopped = true;
     if (this.bulkPollInterval) {
       clearInterval(this.bulkPollInterval);
       this.bulkPollInterval = null;
@@ -2813,6 +2834,11 @@ class Model {
           //each page repeats the header line
           let headerEnd = page.indexOf("\n");
           page = headerEnd > -1 ? page.substring(headerEnd + 1) : "";
+          //the previous page must end with a line break, or its last row is glued to the first row of this page
+          let previous = parts[parts.length - 1];
+          if (page && previous && !previous.endsWith("\n")) {
+            parts.push(parts[0].includes("\r\n") ? "\r\n" : "\n");
+          }
         }
         parts.push(page);
         locator = getHeader && getHeader("Sforce-Locator");
@@ -2908,8 +2934,7 @@ class Model {
       this.didUpdate();
     }
   }
-  callRest(query){
-    let queryMethod = this.getQueryMethod();
+  callRest(query, queryMethod = this.getQueryMethod()){
     if (this.isGraphMode()){
       return sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod, {method: "POST", body: {"query": "query Objects " + query}, progressHandler: this.exportProgress});
     } else {
