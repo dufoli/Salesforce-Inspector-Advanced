@@ -8,6 +8,30 @@ import {parseLimitUsage, summarizeLimits, limitSeverity, parseAnonymousCode} fro
 const banNamespaces = ["ApexPages", "AppLauncher", "Approval", "Auth", "Cache", "Canvas", "ChatterAnswers", "CommerceBuyGrp", "CommerceExtension", "CommerceOrders", "CommercePayments", "CommerceTax", "ComplianceMgmt", "Compression", "ConnectApi", "Context", "Database", "Datacloud", "DataRetrieval", "DataSource", "DataWeave", "Dom", "embeddedai", "EventBus", "ExternalService", "Flow", "Flowtesting", "flowtesting", "FormulaEval", "fsccashflow", "Functions", "IndustriesDigitalLending", "industriesDigitalLending", "Invocable", "InvoiceWriteOff", "IsvPartners", "KbManagement", "LxScheduler", "Messaging", "Metadata", "PlaceQuote", "Pref_center", "Process", "QuickAction", "Reports", "RevSalesTrxn", "RevSignaling", "RichMessaging", "Salesforce_Backup", "Schema", "Search", "Sfc", "Sfdc_Checkout", "Sfdc_Enablement", "sfdc_enablement", "sfdc_surveys", "Site", "Slack", "Support", "System", "TerritoryMgmt", "TxnSecurity", "UserProvisioning", "VisualEditor", "Wave"];
 // Name of the anonymous Apex in the list of classes: a class name cannot contain a space
 const ANONYMOUS_APEX = "Anonymous Apex";
+// "ns.MyClass.method(args)" or "Outer.Inner.method(args)" -> "ns.MyClass" / "Outer.Inner"
+function classFromSignature(signature) {
+  let name = signature.indexOf("(") != -1 ? signature.substring(0, signature.indexOf("(")) : signature;
+  let lastDot = name.lastIndexOf(".");
+  return lastDot != -1 ? name.substring(0, lastDot) : name;
+}
+// candidates to find the ApexClass record holding the code of a class name from the log
+function apexClassCandidates(className) {
+  let parts = className.split(".");
+  if (parts.length == 1) {
+    return [{name: parts[0], namespace: null}];
+  }
+  if (parts.length == 2) {
+    // either namespace.Class or Outer.Inner
+    return [{name: parts[1], namespace: parts[0]}, {name: parts[0], namespace: null}];
+  }
+  return [{name: parts[1], namespace: parts[0]}];
+}
+function soqlString(value) {
+  return "'" + value.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 //documentation to implement profiler
 //https://www.developerforce.com/guides/fr/apex_fr/Content/code_setting_debug_log_levels.htm
 class LogParser {
@@ -29,7 +53,7 @@ class LogParser {
     this.limitScope = "cumulative";
   }
   addApexClass(cls) {
-    if (banNamespaces.includes(cls)) { //skip system namespace
+    if (!cls || banNamespaces.includes(cls.split(".")[0])) { //skip system namespace
       return;
     }
     //class is selected at the end of parseLog, once rootNode is available
@@ -52,15 +76,28 @@ class LogParser {
     }
     return arr;
   }
+  queryApexClassBody(apexClassName) {
+    let candidates = apexClassCandidates(apexClassName);
+    let where = candidates.map(c => "(Name = " + soqlString(c.name) + (c.namespace ? " AND NamespacePrefix = " + soqlString(c.namespace) : "") + ")").join(" OR ");
+    return sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id, Name, NamespacePrefix, Body FROM ApexClass WHERE " + where), {})
+      .then(data => {
+        for (let c of candidates) {
+          let record = data.records.find(r => r.Name == c.name && (c.namespace ? r.NamespacePrefix == c.namespace : !r.NamespacePrefix));
+          if (record) {
+            return record.Body;
+          }
+        }
+        return data.records.length > 0 ? data.records[0].Body : null;
+      });
+  }
   selectApexClass(apexClassName) {
     if (this.model.apexLineNumber != null) {
       this.model.selectApexClassLine(this.model.apexLineNumber);
     }
     let bodyPromise = this.classBodies.has(apexClassName)
       ? Promise.resolve(this.classBodies.get(apexClassName))
-      : sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id,Name, Status, NamespacePrefix, Body FROM ApexClass WHERE Name = '" + apexClassName + "'"), {})
-        .then(data => {
-          let body = data.records.length > 0 ? data.records[0].Body : null;
+      : this.queryApexClassBody(apexClassName)
+        .then(body => {
           if (body != null) {
             this.classBodies.set(apexClassName, body);
           }
@@ -103,7 +140,7 @@ class LogParser {
     });
   }
   parseLog(data) {
-    this.lines = data.split("\n");
+    this.lines = data.split(/\r?\n/);
     this.lineCount = this.lines.length;
     this.classBodies = new Map();
     let anonymousCode = parseAnonymousCode(this.lines);
@@ -113,7 +150,8 @@ class LogParser {
     }
     let node = new RootNode(this);
     this.parseLine(node, null);
-    if (this.index < this.lineCount) {
+    // an unexpected end event closes the root: resume until the whole log is parsed
+    while (this.index < this.lineCount) {
       this.parseLine(node, null);
     }
     this.aggregate(node);
@@ -260,9 +298,7 @@ class LogParser {
         case "DML_END":
         case "DUPLICATE_DETECTION_END" :
         case "FLOW_BULK_ELEMENT_END":
-        case "FLOW_ELEMENT_DEFERRED":
         case "FLOW_ELEMENT_END":
-        case "FLOW_ELEMENT_ERROR":
         case "FLOW_START_INTERVIEW_END":
         case "MATCH_ENGINE_END" :
         case "METHOD_EXIT":
@@ -328,11 +364,15 @@ class LogParser {
           break;
         }
         case "VALIDATION_FORMULA": {
-          node.addFormula(l);
+          if (node instanceof ValidationRuleNode) {
+            node.addFormula(l);
+          }
           break;
         }
         case "VALIDATION_ERROR": {
-          node.addError(l);
+          if (node instanceof ValidationRuleNode) {
+            node.addError(l);
+          }
           break;
         }
         case "WF_RULE_EVAL_BEGIN": {
@@ -501,6 +541,8 @@ class LogParser {
         case "FLOW_CREATE_INTERVIEW_BEGIN":
         case "FLOW_CREATE_INTERVIEW_END":
         case "FLOW_CREATE_INTERVIEW_ERROR":
+        case "FLOW_ELEMENT_DEFERRED":
+        case "FLOW_ELEMENT_ERROR":
         case "FLOW_ELEMENT_FAULT":
         case "FLOW_ELEMENT_LIMIT_USAGE":
         case "FLOW_INTERVIEW_FINISHED_LIMIT_USAGE":
@@ -795,7 +837,7 @@ class MethodNode extends ApexNode {
   constructor(splittedLine, logParser, node) {
     super(splittedLine, logParser, node, "METHOD_EXIT");
     if (splittedLine.length > 4){
-      this.apexClass = splittedLine[4].split(".")[0];
+      this.apexClass = classFromSignature(splittedLine[4]);
       logParser.addApexClass(this.apexClass);
     }
   }
@@ -818,7 +860,7 @@ class ConstructorNode extends ApexNode {
   constructor(splittedLine, logParser, node) {
     super(splittedLine, logParser, node, "CONSTRUCTOR_EXIT");
     if (splittedLine.length > 5){
-      this.apexClass = splittedLine[5].split(".")[0];
+      this.apexClass = splittedLine[5];
       logParser.addApexClass(this.apexClass);
     }
   }
@@ -943,7 +985,7 @@ class CalloutNode extends LogNode {
 
 class FlowElementNode extends LogNode {
   constructor(splittedLine, logParser, node) {
-    super(splittedLine, logParser, node, "FLOW_ELEMENT_");
+    super(splittedLine, logParser, node, "FLOW_ELEMENT_END");
     this.icon = "flow";
   }
 }
@@ -952,11 +994,13 @@ class DMLNode extends ApexNode {
     super(splittedLine, logParser, node, "DML_END");
     //DML_BEGIN|[71]|Op:Update|Type:Account|Rows:1
     this.icon = "database";
-    this.title = "DML " + splittedLine[3].substring(3) + " " + splittedLine[4].substring(5);
-    this.query = splittedLine[3].substring(3) + " " + splittedLine[4].substring(5);
+    let operation = splittedLine.length > 3 ? splittedLine[3].substring(3) : "";
+    let sobjectType = splittedLine.length > 4 ? splittedLine[4].substring(5) : "";
+    this.title = "DML " + operation + " " + sobjectType;
+    this.query = operation + " " + sobjectType;
     this.dml = 1;
-    if (splittedLine.length > 4){
-      let dmlRowCount = Number(splittedLine[5].substring());
+    if (splittedLine.length > 5 && splittedLine[5].startsWith("Rows:")){
+      let dmlRowCount = Number(splittedLine[5].substring(5));
       if (!isNaN(dmlRowCount)){
         this.dmlRowCount = dmlRowCount;
       }
@@ -1187,15 +1231,20 @@ class ExceptionThrownNode extends ApexNode {
   constructor(splittedLine, logParser, node) {
     super(splittedLine, logParser, node, null, true);
     this.icon = "error";
-    this.exceptionType = splittedLine[2];
-    this.exceptionMessage = splittedLine.slice(3).join("|");
+    //EXCEPTION_THROWN|[7]|System.NullPointerException: message
+    let exception = splittedLine.slice(3).join("|");
+    let sep = exception.indexOf(":");
+    this.exceptionType = sep != -1 ? exception.substring(0, sep) : exception;
+    this.exceptionMessage = exception;
   }
 }
 class FatalErrorNode extends LogNode {
   constructor(splittedLine, logParser, node) {
     super(splittedLine, logParser, node, null, true);
     this.icon = "error";
-    this.errorMessage = splittedLine.slice(3).join("|");
+    //FATAL_ERROR|System.LimitException: message (no line number field)
+    this.errorMessage = splittedLine.slice(2).join("|");
+    this.title = this.errorMessage;
   }
 }
 class StatementExecuteNode extends ApexNode {
@@ -1325,7 +1374,7 @@ class Model {
       Number of Email Invocations: 0 out of 10
       Number of Mobile Apex push calls: 0 out of 10*/
     ];
-    this.filterToField = {"SOQL": "soqlTotal", "SOSL": "soslTotal", "DML": "dmlTotal", "Callout": "calloutTotal"};
+    this.filterToField = {"SOQL": "soqlTotal", "SOSL": "soslTotal", "DML": "dmlTotal", "CALLOUT": "calloutTotal"};
     if (localStorage.getItem(sfHost + "_isSandbox") != "true") {
       //change background color for production
       document.body.classList.add("prod");
@@ -1606,7 +1655,7 @@ class Model {
     }
     let searchRegEx = null;
     if (searchTerm) {
-      searchRegEx = new RegExp(searchTerm, "i");
+      searchRegEx = new RegExp(escapeRegExp(searchTerm), "i");
     }
     this.logParser.rootNode.hidden = this.hideNodeBySearch(searchRegEx, this.logParser.rootNode);
     this.didUpdate();
@@ -1664,6 +1713,8 @@ class Model {
 
   parseLog(data) {
     this.logData = data;
+    this.logParser = new LogParser(this);
+    this.apexFilteredLogs = [];
     this.logParser.parseLog(data);
     this.recalculFilter();
     const canvas = document.createElement("canvas");
@@ -2006,7 +2057,6 @@ class Profiler extends React.Component {
     super(props);
     this.model = props.model;
     this.column = props.model.column;
-    this.nodes = this.model.logParser.nodes;
     this.onMouseDown = this.onMouseDown.bind(this);
   }
   onMouseDown(e, id) {
@@ -2023,6 +2073,10 @@ class Profiler extends React.Component {
   }
   //TODO option to regroup loop
   render() {
+    let nodes = this.model.logParser.nodes;
+    if (!nodes) {
+      return h("div", {}, "No log parsed yet");
+    }
     return h("div", {style: {overflow: "scroll", height: "inherit"}}, //className: "slds-tree_container"},
       h("h4", {className: "slds-tree__group-header", id: "treeheading"}, "Log"),
       h("table", {className: "slds-table slds-table_bordered slds-table_edit slds-table_fixed-layout slds-table_resizable-cols slds-tree slds-table_tree", role: "treegrid", "aria-labelledby": "treeheading"},
@@ -2045,7 +2099,7 @@ class Profiler extends React.Component {
           )
         ),
         h("tbody", {},
-          this.nodes.map((c) => h(LogTreeviewNode, {node: c, key: c.key, model: this.model, column: this.column}))
+          nodes.map((c) => h(LogTreeviewNode, {node: c, key: c.key, model: this.model, column: this.column}))
         )
       )
     );
@@ -2140,16 +2194,16 @@ class LogViewer extends React.Component {
 
     let keywords = [];
     if (model.logSearch) {
-      keywords.push(model.logSearch);
+      keywords.push(escapeRegExp(model.logSearch));
     }
     for (let keyword of keywordColor.keys()) {
-      keywords.push(keyword);
+      keywords.push(escapeRegExp(keyword));
     }
 
     let keywordRegEx = new RegExp("(" + keywords.join("|") + "|\\|\\[\\d+\\])", (keywordCaseSensitive ? "" : "i"));
     let keywordMatch;
     let children = [];
-    while ((keywordMatch = keywordRegEx.exec(remaining)) !== null) {
+    while ((keywordMatch = keywordRegEx.exec(remaining)) !== null && keywordMatch[1].length > 0) {
       let attribute = {};
       let color = keywordColor.get(keywordMatch[1]);
       if (color) {
@@ -2291,10 +2345,9 @@ class RessourceView extends React.Component {
 
     let n = ressources.get(node.query);
     if (n == null) {
-      node.count = 1;
-      ressources.set(node.query, node);
+      ressources.set(node.query, {query: node.query, duration: node.duration || 0, count: 1});
     } else {
-      n.duration += node.duration;
+      n.duration += node.duration || 0;
       n.count++;
     }
     return ressources;
@@ -2306,6 +2359,9 @@ class RessourceView extends React.Component {
     model.didUpdate();
   }
   render() {
+    if (!this.model.logParser.rootNode) {
+      return h("div", {}, "No log parsed yet");
+    }
     let ressources = Array.from(this.regroupNode(this.model.logParser.rootNode, new Map()).values()).sort((n1, n2) => n2.count - n1.count);
     return h("div", {style: {overflow: "scroll", height: "inherit"}},
       h("table", {className: "slds-table slds-table_cell-buffer slds-table_bordered slds-table_striped", style: {wordBreak: "break-all"}},
@@ -2456,7 +2512,6 @@ class NewFlameGraph extends React.Component {
     super(props);
     this.model = props.model;
     this.column = props.model.column;
-    this.rootNode = this.model.logParser.rootNode;
     this.availableFilters = [{
       title: "Duration",
       field: "duration"
@@ -2518,7 +2573,11 @@ class NewFlameGraph extends React.Component {
     };
   }
   render() {
-    let data = [this.convert(this.rootNode)];
+    let rootNode = this.model.logParser.rootNode;
+    if (!rootNode) {
+      return h("div", {}, "No log parsed yet");
+    }
+    let data = [this.convert(rootNode)];
     let settings = {
       hotkeys: {
         active: true, // enable navigation using arrow keys
