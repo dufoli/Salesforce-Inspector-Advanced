@@ -155,6 +155,7 @@ In data import, you can choose to use assigment rules or not for lead, case and 
 ## Data import: Bulk API, hard delete and retrying failures
 
 - The **API Type** dropdown includes **Bulk**, for large import/update/delete jobs, in addition to the standard REST/Tooling APIs.
+  Records are sent in Bulk API 2.0 jobs, one job at a time; with Update and Upsert an empty cell sets the field to null, like with the other APIs. **Cancel Queued** aborts the running job: records not processed yet go back to Queued and **Resume Queued** sends them in a new job.
 - The **Action** dropdown includes **Hard Delete** (permanently deletes records, bypassing the recycle bin), available with the Bulk API.
 - After running an import, failed rows are marked in the results (with a status/error column); fix the data directly in the input and click **Retry Failed** to resubmit only the rows that failed.
 

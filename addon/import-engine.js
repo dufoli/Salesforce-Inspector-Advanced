@@ -44,11 +44,11 @@ export async function soapImport(conn, apiType, importAction, importArgs, header
   });
 }
 
-function importActionLabel(importAction, result) {
+export function importActionLabel(importAction, result) {
   return importAction == "create" ? "Inserted"
     : importAction == "update" ? "Updated"
     : importAction == "upsert" || importAction == "upsertMetadata" ? (result.created == "true" ? "Inserted" : "Updated")
-    : importAction == "delete" || importAction == "deleteMetadata" ? "Deleted"
+    : importAction == "delete" || importAction == "hardDelete" || importAction == "deleteMetadata" ? "Deleted"
     : importAction == "undelete" ? "Undeleted"
     : "Unknown";
 }

@@ -5,7 +5,7 @@ import {PageHeader} from "./page-header.js";
 import {csvParse} from "./csv-parse.js";
 import {DescribeInfo, copyToClipboard, tableToHtml} from "./data-load.js";
 import {ScrollTable, TableModel} from "./record-table.js";
-import {createImportArgs, soapImport} from "./import-engine.js";
+import {createImportArgs, importActionLabel, soapImport} from "./import-engine.js";
 class Model {
 
   constructor(sfHost, args) {
@@ -592,6 +592,7 @@ class Model {
       resultIdColumnIndex,
       actionColumnIndex,
       errorColumnIndex,
+      apiType: this.apiType,
       importAction: this.importAction,
       sobjectType: this.importType,
       idFieldName: this.idFieldName(),
@@ -932,6 +933,11 @@ class Model {
       return;
     }
 
+    if (this.importState.apiType == "Bulk") {
+      this.executeBulkJob();
+      return;
+    }
+
     let batchSize = +this.batchSize;
     if (!(batchSize > 0)) { // This also handles NaN
       return;
@@ -950,28 +956,11 @@ class Model {
     let data = this.importData.importTable.data;
     let header = this.importData.importTable.header.map(c => c.columnValue);
 
-    let dateFormat = localStorage.getItem("dateFormat") || "yyyy-MM-dd";
-    let datetimeFormat = localStorage.getItem("datetimeFormat") || "yyyy-MM-ddTHH:mm:ss.SSSZ";
-    let decimalFormat = localStorage.getItem("decimalFormat") || ".";
-    let dateFormatRegex = this.calculateDateFormat(dateFormat);
-    let datetimeFormatRegex = this.calculateDatetimeFormat(datetimeFormat);
+    let formats = this.importFormats();
+    let {dateFormat, datetimeFormat, decimalFormat, dateFormatRegex, datetimeFormatRegex} = formats;
     let batchRows = [];
     let importArgs = createImportArgs(importAction, idFieldName);
-    let headerBulk = header.filter(h => !h.startsWith("_")).join(",");
-    let chunk = headerBulk + "\n";
-    let chunkRows = [];
     for (let row of data) {
-      if (this.apiType == "Bulk") {
-        if (chunk.length > 100000000) { //100 MB
-          batchRows.push({csv: chunk, rows: chunkRows});
-          chunk = headerBulk + "\n";
-          chunkRows = [];
-        }
-        chunk += row.filter((r, i) => !header[i].startsWith("_")).join(",") + "\n";
-        row[statusColumnIndex] = "Processing";
-        chunkRows.push(row);
-        continue;
-      }
       if (batchRows.length == batchSize) {
         break;
       }
@@ -1065,18 +1054,7 @@ class Model {
               }
             } else if (columnName.length == 1) { // Our validation ensures there are always one or three elements in the array
               let [fieldName] = columnName;
-              if ((fieldTypes[fieldName] == "date" || fieldTypes[fieldName] == "xsd:date")
-                  && dateFormat != "yyyy-MM-dd") {
-                sobject[fieldName] = this.convertDate(row[c], dateFormatRegex);
-              } else if ((fieldTypes[fieldName] == "datetime" || fieldTypes[fieldName] == "xsd:dateTime")
-                  && datetimeFormat != "yyyy-MM-ddTHH:mm:ss.SSS+/-HH:mm"
-                  && datetimeFormat != "yyyy-MM-ddTHH:mm:ss.SSSZ") {
-                sobject[fieldName] = this.convertDatetime(row[c], datetimeFormatRegex);
-              } else if (row[c] && (fieldTypes[fieldName] == "double" || fieldTypes[fieldName] == "currency") && decimalFormat != "."){
-                sobject[fieldName] = row[c].replace(decimalFormat, ".");
-              } else {
-                sobject[fieldName] = row[c];
-              }
+              sobject[fieldName] = this.formatFieldValue(row[c], fieldTypes[fieldName], formats);
             } else {
               let [fieldName, typeName, subFieldName] = columnName;
               sobject[fieldName] = {
@@ -1088,9 +1066,6 @@ class Model {
         }
         importArgs.sObjects.push(sobject);
       }
-    }
-    if (chunk != headerBulk + "\n") {
-      batchRows.push({csv: chunk, rows: chunkRows});
     }
     if (batchRows.length == 0) {
       if (this.activeBatches == 0) {
@@ -1110,304 +1085,368 @@ class Model {
     // Note: When a batch finishes successfully, it will start a timeout parallel to any existing timeouts,
     // so we will reach full batchConcurrency faster that timeoutDelay*batchConcurrency,
     // unless batches are slower than timeoutDelay.
-    if (this.apiType != "Bulk") {
-      setTimeout(this.executeBatch.bind(this), 2500);
-    }
+    setTimeout(this.executeBatch.bind(this), 2500);
 
     let soapHeaders;
     if (this.importType === "Case" || this.importType === "Lead" || this.importType === "Account") {
       soapHeaders = {"AssignmentRuleHeader": {"useDefaultRule": this.assignmentRule}};
     }
-    if (this.apiType == "Bulk") {
-      for (let batch of batchRows) {
-        let bulkJobId = null;
-        let bulkJobCreationBody = {
-          "operation": this.importAction == "create" ? "insert" : this.importAction, // insert, delete, hardDelete, update, upsert
-          "object": this.importType,
-          "contentType": "CSV",
-          "lineEnding": "LF", //LF, CRLF
-          "columnDelimiter": "COMMA", //BACKQUOTE, CARET, COMMA, PIPE, SEMICOLON, TAB
-        };
-        this.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest", {method: "POST", withoutCache: true, body: bulkJobCreationBody}).then(async jobResponse => {
-          console.log(jobResponse);
-          if (jobResponse.exceptionCode) {
-            let errorText = jobResponse.exceptionMessage;
-            for (let row of batch.rows) {
-              row[statusColumnIndex] = "Failed";
-              row[resultIdColumnIndex] = "";
-              row[actionColumnIndex] = "";
-              row[errorColumnIndex] = errorText;
-            }
-            return;
-          }
-          if (!jobResponse.id) {
-            throw new Error("bulk job creation failed");
-          }
-          bulkJobId = jobResponse.id;
-          this.bulkJobProgress.set(bulkJobId, {
-            rowCount: batch.rows.length,
-            numberRecordsProcessed: 0,
-            numberRecordsFailed: 0
-          });
-          try {
-            await sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest/" + jobResponse.id + "/batches", {method: "PUT", withoutCache: true, bodyType: "csv", body: batch.csv});
-          } catch (error) {
-            console.error("Unexpected exception", error);
-            return;
-          }
-
-          let uploadCompleteResponse = await sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest/" + jobResponse.id, {method: "PATCH", withoutCache: true, body: {"state": "UploadComplete"}});
-          console.log(uploadCompleteResponse);
-          let state = "UploadComplete";
-          let timeout = ms => new Promise(resolve => setTimeout(resolve, ms));
-          while (state != "JobComplete") {
-            //TODO avoid infinite loop here
-            await timeout(5000);
-            if (state == "Failed" || state == "Aborted" || state == null) {
-              throw new Error("Bulk operation failed");
-            }
-            try {
-              let jobStateResponse = await sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest/" + jobResponse.id, {method: "GET", withoutCache: true});
-              console.log(jobStateResponse);
-              state = jobStateResponse?.state;
-              this.bulkJobProgress.set(jobResponse.id, {
-                rowCount: batch.rows.length,
-                numberRecordsProcessed: jobStateResponse.numberRecordsProcessed || 0,
-                numberRecordsFailed: jobStateResponse.numberRecordsFailed || 0
-              });
-              this.updateResult(this.importData.importTable);
-            } catch (error) {
-              console.error("Unexpected exception", error);
-              return;
-            }
-          }
-          if (state == "JobComplete") {
-            let jobSuccessfulResultsResponse = await sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest/" + jobResponse.id + "/successfulResults", {method: "GET", withoutCache: true, responseType: "text"});
-            console.log(jobSuccessfulResultsResponse);
-            //parse response to get successful results body is a csv with columns "sf__Id","sf__Created",Id
-            let successTable;
-            try {
-              successTable = csvParse(jobSuccessfulResultsResponse, ",");
-            } catch (e) {
-              console.error("Error parsing successful results CSV", e);
-              // Fallback to marking all as failed if we can't parse
-              for (let row of batch.rows) {
-                if (row[statusColumnIndex] == "Processing") {
-                  row[statusColumnIndex] = "Failed";
-                  row[errorColumnIndex] = "Error parsing successful results: " + e.message;
-                }
-              }
-              this.updateResult(this.importData.importTable);
-              return;
-            }
-            if (successTable.length < 2) {
-              // No successful results
-              successTable = [];
-            }
-            const successHeaders = successTable[0].map(h => h.trim());
-            const successRows = successTable.slice(1);
-            const successfulResults = successRows.map(row =>
-              successHeaders.reduce((acc, header, index) => {
-                acc[header] = row[index] || "";
-                return acc;
-              }, {})
-            );
-            console.log(successfulResults);
-
-            // Build ordered list of rows that were sent in this batch (for position-based matching)
-            // and a Map from input data rows keyed by their ID for O(1) lookups (for ID-based matching)
-            const rowsInBatch = [];
-            const dataRowMap = new Map();
-            for (let i = 0; i < batch.rows.length; i++) {
-              const row = batch.rows[i];
-              if (row[statusColumnIndex] == "Processing") {
-                rowsInBatch.push({row, index: i});
-                // Also index by ID if available (for update/delete/upsert operations)
-                if (inputIdColumnIndex >= 0) {
-                  const rowId = row[inputIdColumnIndex];
-                  if (rowId) {
-                    // Handle multiple rows with same ID by storing as array
-                    if (!dataRowMap.has(rowId)) {
-                      dataRowMap.set(rowId, []);
-                    }
-                    dataRowMap.get(rowId).push(row);
-                  }
-                }
-              }
-            }
-
-            // Process successful results using the map for performance
-            // Bulk API preserves row order, so results correspond to rowsInBatch by position
-            for (let resultIndex = 0; resultIndex < successfulResults.length; resultIndex++) {
-              const result = successfulResults[resultIndex];
-              const resultId = result.Id || result.id || result.sf__Id || "";
-              let matchedRows = [];
-
-              // Try to match by ID first (for update/delete/upsert operations)
-              if (inputIdColumnIndex >= 0 && resultId && dataRowMap.has(resultId)) {
-                matchedRows = dataRowMap.get(resultId).filter(r => r[statusColumnIndex] == "Processing");
-              }
-
-              // If ID matching didn't work, match by position (for create operations or when ID matching fails)
-              if (matchedRows.length == 0 && resultIndex < rowsInBatch.length) {
-                const batchRow = rowsInBatch[resultIndex];
-                if (batchRow && batchRow.row[statusColumnIndex] == "Processing") {
-                  matchedRows = [batchRow.row];
-                }
-              }
-
-              // Update matched rows
-              for (let row of matchedRows) {
-                if (row[statusColumnIndex] == "Processing") {
-                  row[statusColumnIndex] = "Succeeded";
-                  if (resultIdColumnIndex >= 0) {
-                    // Use sf__Id if available (for creates), otherwise use the matched ID
-                    row[resultIdColumnIndex] = result.sf__Id || resultId || "";
-                  }
-                }
-              }
-            }
-
-            this.updateResult(this.importData.importTable);
-            let jobFailedResultsResponse = await sfConn.rest("/services/data/v" + apiVersion + "/jobs/ingest/" + jobResponse.id + "/failedResults", {method: "GET", withoutCache: true, responseType: "text"});
-            console.log(jobFailedResultsResponse);
-            //parse response to get failed results body is a csv with columns sf__Error, sf__Id, Id
-            let failedTable;
-            try {
-              failedTable = csvParse(jobFailedResultsResponse, ",");
-            } catch (e) {
-              console.error("Error parsing failed results CSV", e);
-              // Continue processing - some rows may already be marked as succeeded
-              failedTable = [];
-            }
-            if (failedTable.length < 2) {
-              // No failed results
-              failedTable = [];
-            }
-            let failedResults;
-            if (failedTable && failedTable.length) {
-              const failedHeaders = failedTable[0].map(h => h.trim());
-              const failedRows = failedTable.slice(1);
-              failedResults = failedRows.map(row =>
-                failedHeaders.reduce((acc, header, index) => {
-                  acc[header] = row[index] || "";
-                  return acc;
-                }, {})
-              );
-              console.log(failedResults);
-            } else {
-              failedResults = [];
-            }
-
-            // Process failed results using the map for performance
-            // Bulk API preserves row order, so results correspond to rowsInBatch by position
-            for (let resultIndex = 0; resultIndex < failedResults.length; resultIndex++) {
-              const result = failedResults[resultIndex];
-              const resultId = result.Id || result.id || result.sf__Id || "";
-              let matchedRows = [];
-
-              // Try to match by ID first (for update/delete/upsert operations)
-              if (inputIdColumnIndex >= 0 && resultId && dataRowMap.has(resultId)) {
-                matchedRows = dataRowMap.get(resultId).filter(r => r[statusColumnIndex] == "Processing");
-              }
-
-              // If ID matching didn't work, match by position (for create operations or when ID matching fails)
-              if (matchedRows.length == 0 && resultIndex < rowsInBatch.length) {
-                const batchRow = rowsInBatch[resultIndex];
-                if (batchRow && batchRow.row[statusColumnIndex] == "Processing") {
-                  matchedRows = [batchRow.row];
-                }
-              }
-
-              // Update matched rows
-              for (let row of matchedRows) {
-                if (row[statusColumnIndex] == "Processing") {
-                  row[statusColumnIndex] = "Failed";
-                  if (resultIdColumnIndex >= 0) {
-                    row[resultIdColumnIndex] = result.sf__Id || resultId || "";
-                  }
-                  if (errorColumnIndex >= 0) {
-                    row[errorColumnIndex] = result.sf__Error || result.sf__error || "";
-                  }
-                }
-              }
-            }
-            this.updateResult(this.importData.importTable);
-          }
-        })).catch(err => {
-          for (let row of batch.rows) {
-            if (row[statusColumnIndex] == "Processing") {
-              row[statusColumnIndex] = "Failed";
-              row[errorColumnIndex] = err;
-            }
-          }
-          this.updateResult(this.importData.importTable);
-          return;
-        }).finally(() => {
-          if (bulkJobId) {
-            this.bulkJobProgress.delete(bulkJobId);
-          }
-          this.activeBatches = Math.max(0, this.activeBatches - 1);
-          this.updateResult(this.importData.importTable);
-        });
+    let batchReleased = false;
+    this.spinFor(soapImport(sfConn, this.apiType, importAction, importArgs, soapHeaders).then(results => {
+      for (let i = 0; i < results.length; i++) {
+        let result = results[i];
+        let row = batchRows[i];
+        row[statusColumnIndex] = result.success ? "Succeeded" : "Failed";
+        row[actionColumnIndex] = result.action;
+        row[resultIdColumnIndex] = result.id;
+        row[errorColumnIndex] = result.error;
       }
-    } else {
-      let batchReleased = false;
-      this.spinFor(soapImport(sfConn, this.apiType, importAction, importArgs, soapHeaders).then(results => {
-        for (let i = 0; i < results.length; i++) {
-          let result = results[i];
-          let row = batchRows[i];
-          row[statusColumnIndex] = result.success ? "Succeeded" : "Failed";
-          row[actionColumnIndex] = result.action;
-          row[resultIdColumnIndex] = result.id;
-          row[errorColumnIndex] = result.error;
-        }
-        this.consecutiveFailures = 0;
-      }, err => {
-        if (err.name != "SalesforceSoapError") {
-          throw err; // Not an HTTP error response
-        }
-        let errorText = err.message;
-        for (let row of batchRows) {
+      this.consecutiveFailures = 0;
+    }, err => {
+      if (err.name != "SalesforceSoapError") {
+        throw err; // Not an HTTP error response
+      }
+      let errorText = err.message;
+      for (let row of batchRows) {
+        row[statusColumnIndex] = "Failed";
+        row[resultIdColumnIndex] = "";
+        row[actionColumnIndex] = "";
+        row[errorColumnIndex] = errorText;
+      }
+      this.consecutiveFailures++;
+      // If a whole batch has failed (as opposed to individual records failing),
+      // too many times in a row, we stop the import.
+      // This is useful when an error will affect all batches, for example a field name being misspelled.
+      // This also helps prevent throtteling in Chrome.
+      // A batch failing might not affect all batches, so we wait for a few consecutive errors before we stop.
+      // For example, a whole batch will fail if one of the field values is of an incorrect type or format.
+      if (this.consecutiveFailures >= 3) {
+        this.isProcessingQueue = false;
+      }
+    }).then(() => {
+      batchReleased = true;
+      this.activeBatches--;
+      this.updateResult(this.importData.importTable);
+      this.executeBatch();
+    }).catch(error => {
+      // Network error, session expired, abort, or exception while starting the next batch
+      console.error("Unexpected exception", error);
+      let errorText = error && error.message ? error.message : String(error);
+      for (let row of batchRows) {
+        if (row[statusColumnIndex] == "Processing") {
           row[statusColumnIndex] = "Failed";
-          row[resultIdColumnIndex] = "";
-          row[actionColumnIndex] = "";
           row[errorColumnIndex] = errorText;
         }
-        this.consecutiveFailures++;
-        // If a whole batch has failed (as opposed to individual records failing),
-        // too many times in a row, we stop the import.
-        // This is useful when an error will affect all batches, for example a field name being misspelled.
-        // This also helps prevent throtteling in Chrome.
-        // A batch failing might not affect all batches, so we wait for a few consecutive errors before we stop.
-        // For example, a whole batch will fail if one of the field values is of an incorrect type or format.
-        if (this.consecutiveFailures >= 3) {
-          this.isProcessingQueue = false;
+      }
+      if (!batchReleased) {
+        this.activeBatches = Math.max(0, this.activeBatches - 1);
+      }
+      this.isProcessingQueue = false;
+      this.updateResult(this.importData.importTable);
+    }));
+  }
+
+  // The date, datetime and decimal formats chosen in the options, used to convert the cells before sending them
+  importFormats() {
+    let dateFormat = localStorage.getItem("dateFormat") || "yyyy-MM-dd";
+    let datetimeFormat = localStorage.getItem("datetimeFormat") || "yyyy-MM-ddTHH:mm:ss.SSSZ";
+    return {
+      dateFormat,
+      datetimeFormat,
+      decimalFormat: localStorage.getItem("decimalFormat") || ".",
+      dateFormatRegex: this.calculateDateFormat(dateFormat),
+      datetimeFormatRegex: this.calculateDatetimeFormat(datetimeFormat)
+    };
+  }
+
+  // Converts a non empty cell of a field of the given describe type to the format expected by Salesforce
+  formatFieldValue(value, fieldType, formats) {
+    if ((fieldType == "date" || fieldType == "xsd:date") && formats.dateFormat != "yyyy-MM-dd") {
+      return this.convertDate(value, formats.dateFormatRegex);
+    }
+    if ((fieldType == "datetime" || fieldType == "xsd:dateTime")
+      && formats.datetimeFormat != "yyyy-MM-ddTHH:mm:ss.SSS+/-HH:mm"
+      && formats.datetimeFormat != "yyyy-MM-ddTHH:mm:ss.SSSZ") {
+      return this.convertDatetime(value, formats.datetimeFormatRegex);
+    }
+    if (value && (fieldType == "double" || fieldType == "currency") && formats.decimalFormat != ".") {
+      return value.replace(formats.decimalFormat, ".");
+    }
+    return value;
+  }
+
+  // Bulk API 2.0 header of a column: "Rel:Type:ExtId" lookups become "Rel.ExtId" ("Type:Rel.ExtId" for polymorphic lookups)
+  bulkColumnName(columnValue, fields) {
+    let columnName = columnValue.split(":");
+    if (columnName.length != 3) {
+      return columnValue;
+    }
+    let [relationshipName, typeName, subFieldName] = columnName;
+    let field = fields.find(f => f.relationshipName && f.relationshipName.toLowerCase() == relationshipName.toLowerCase());
+    let polymorphic = field && field.referenceTo.length > 1;
+    return (polymorphic ? typeName + ":" : "") + relationshipName + "." + subFieldName;
+  }
+
+  // Builds the CSV of the next Bulk API ingest job from the rows still Queued.
+  // Results are matched back to the rows by key: the Id (or external Id) column, or all the columns sent for an insert.
+  buildBulkJob() {
+    let {statusColumnIndex, importAction, sobjectType, inputIdColumnIndex} = this.importState;
+    let {header, data} = this.importData.importTable;
+    let fields = this.describeInfo.describeSobject(false, sobjectType).sobjectDescribe?.fields || [];
+    let fieldTypes = new Map(fields.map(field => [field.name.toLowerCase(), field.type]));
+    let formats = this.importFormats();
+    let isDelete = importAction == "delete" || importAction == "hardDelete";
+    // Bulk API 2.0 ignores empty values, "#N/A" sets the field to null like empty cells do with the SOAP API
+    let emptyValue = importAction == "update" || importAction == "upsert" ? "#N/A" : "";
+
+    let columns = [];
+    header.forEach((column, index) => {
+      let columnValue = column.columnValue;
+      if (columnValue.startsWith("_") || (isDelete && index != inputIdColumnIndex)) {
+        return;
+      }
+      columns.push({index, name: this.bulkColumnName(columnValue, fields), fieldType: fieldTypes.get(columnValue.toLowerCase())});
+    });
+    let keyPositions = importAction != "create" && inputIdColumnIndex >= 0
+      ? [columns.findIndex(col => col.index == inputIdColumnIndex)]
+      : columns.map((col, position) => position);
+
+    // Bulk API 2.0 accepts up to 150 MB of base64 encoded data per job, keep a margin for multi-byte characters
+    let maxJobSize = 50 * 1000 * 1000;
+    let jobSize = 0;
+    let lines = [];
+    let rows = [];
+    let rowsByKey = new Map();
+    for (let row of data) {
+      if (row[statusColumnIndex] != "Queued") {
+        continue;
+      }
+      let cells = columns.map(col => {
+        let value = row[col.index] || "";
+        if (value.trim() == "") {
+          return col.index == inputIdColumnIndex ? "" : emptyValue;
         }
-      }).then(() => {
-        batchReleased = true;
-        this.activeBatches--;
-        this.updateResult(this.importData.importTable);
-        this.executeBatch();
-      }).catch(error => {
-        // Network error, session expired, abort, or exception while starting the next batch
-        console.error("Unexpected exception", error);
-        let errorText = error && error.message ? error.message : String(error);
-        for (let row of batchRows) {
-          if (row[statusColumnIndex] == "Processing") {
-            row[statusColumnIndex] = "Failed";
-            row[errorColumnIndex] = errorText;
-          }
+        return this.formatFieldValue(value, col.fieldType, formats);
+      });
+      let lineSize = cells.reduce((size, cell) => size + cell.length + 3, 2);
+      if (rows.length > 0 && jobSize + lineSize > maxJobSize) {
+        break;
+      }
+      jobSize += lineSize;
+      lines.push(cells);
+      rows.push(row);
+      let key = bulkResultKey(keyPositions.map(position => cells[position]));
+      if (!rowsByKey.has(key)) {
+        rowsByKey.set(key, []);
+      }
+      rowsByKey.get(key).push(row);
+    }
+    let headerNames = columns.map(col => col.name);
+    return {
+      rows,
+      rowsByKey,
+      keyColumnNames: keyPositions.map(position => headerNames[position]),
+      csv: csvSerialize([headerNames, ...lines], ",")
+    };
+  }
+
+  // Bulk API 2.0: a single ingest job runs at a time, the next one starts with the rows still Queued when it ends.
+  executeBulkJob() {
+    if (this.activeBatches > 0) {
+      return; // The running job starts the next one when it ends
+    }
+    let job = this.buildBulkJob();
+    if (job.rows.length == 0) {
+      this.isProcessingQueue = false;
+      this.updateResult(this.importData.importTable);
+      return;
+    }
+    let {statusColumnIndex, errorColumnIndex} = this.importState;
+    for (let row of job.rows) {
+      row[statusColumnIndex] = "Processing";
+    }
+    this.activeBatches = 1;
+    this.updateResult(this.importData.importTable);
+    this.spinFor(this.runBulkJob(job).catch(error => {
+      console.error("Bulk API import failed", error);
+      let errorText = error && error.message ? error.message : String(error);
+      for (let row of job.rows) {
+        if (row[statusColumnIndex] == "Processing") {
+          row[statusColumnIndex] = "Failed";
+          row[errorColumnIndex] = errorText;
         }
-        if (!batchReleased) {
-          this.activeBatches = Math.max(0, this.activeBatches - 1);
+      }
+      this.isProcessingQueue = false;
+    }).then(() => {
+      this.resetBulkJobProgress();
+      this.activeBatches = 0;
+      this.updateResult(this.importData.importTable);
+      this.executeBatch();
+    }));
+  }
+
+  // Waits for the given delay, returns early when stopEarly() becomes true
+  waitUntil(ms, stopEarly) {
+    return new Promise(resolve => {
+      let elapsed = 0;
+      let tick = () => {
+        if (elapsed >= ms || stopEarly()) {
+          resolve();
+          return;
         }
-        this.isProcessingQueue = false;
-        this.updateResult(this.importData.importTable);
-      }));
+        elapsed += 500;
+        setTimeout(tick, 500);
+      };
+      tick();
+    });
+  }
+
+  async runBulkJob(job) {
+    let {statusColumnIndex, resultIdColumnIndex, actionColumnIndex, errorColumnIndex, importAction, sobjectType, idFieldName} = this.importState;
+    let jobsUrl = "/services/data/v" + apiVersion + "/jobs/ingest";
+    let jobRequest = {
+      object: sobjectType,
+      operation: importAction == "create" ? "insert" : importAction, // insert, update, upsert, delete, hardDelete
+      contentType: "CSV",
+      columnDelimiter: "COMMA",
+      lineEnding: "CRLF" // csvSerialize separates lines with CRLF
+    };
+    if (importAction == "upsert") {
+      jobRequest.externalIdFieldName = idFieldName;
+    }
+    let jobInfo = await sfConn.rest(jobsUrl, {method: "POST", withoutCache: true, body: jobRequest});
+    let jobId = jobInfo && jobInfo.id;
+    if (!jobId) {
+      throw new Error("Bulk API job creation failed: no job Id returned");
+    }
+    let jobUrl = jobsUrl + "/" + jobId;
+    let abortJob = () => sfConn.rest(jobUrl, {method: "PATCH", withoutCache: true, body: {state: "Aborted"}});
+    let requeueRows = () => {
+      for (let row of job.rows) {
+        if (row[statusColumnIndex] == "Processing") {
+          row[statusColumnIndex] = "Queued";
+        }
+      }
+    };
+    this.bulkJobProgress.set(jobId, {rowCount: job.rows.length, numberRecordsProcessed: 0, numberRecordsFailed: 0});
+
+    try {
+      if (this.isProcessingQueue) {
+        await sfConn.rest(jobUrl + "/batches", {method: "PUT", withoutCache: true, bodyType: "csv", body: job.csv, responseType: "text"});
+      }
+      if (!this.isProcessingQueue) {
+        // Cancelled before the data was submitted: nothing was processed, the rows can be resumed
+        await abortJob();
+        requeueRows();
+        return;
+      }
+      await sfConn.rest(jobUrl, {method: "PATCH", withoutCache: true, body: {state: "UploadComplete"}});
+    } catch (error) {
+      abortJob().catch(abortError => console.error("Bulk API job abort failed", abortError));
+      throw error;
+    }
+
+    let jobState;
+    let aborted = false;
+    let pollErrors = 0;
+    let delay = 1000;
+    for (;;) {
+      // Stop waiting as soon as the user cancels, to abort the job quickly
+      await this.waitUntil(delay, () => !this.isProcessingQueue && !aborted);
+      delay = Math.min(delay * 2, 10000);
+      try {
+        if (!this.isProcessingQueue && !aborted) {
+          aborted = true;
+          await abortJob();
+        }
+        jobState = await sfConn.rest(jobUrl, {withoutCache: true});
+        pollErrors = 0;
+      } catch (error) {
+        // Salesforce keeps processing the job: retry before giving up on following it
+        if (++pollErrors >= 3) {
+          throw new Error("Lost track of Bulk API job " + jobId + ", check its status in Setup > Bulk Data Load Jobs: " + (error.message || error));
+        }
+        continue;
+      }
+      this.bulkJobProgress.set(jobId, {
+        rowCount: job.rows.length,
+        numberRecordsProcessed: jobState.numberRecordsProcessed || 0,
+        numberRecordsFailed: jobState.numberRecordsFailed || 0
+      });
+      this.updateResult(this.importData.importTable);
+      this.didUpdate();
+      if (["JobComplete", "Failed", "Aborted"].includes(jobState.state)) {
+        break;
+      }
+    }
+
+    let getResults = resultType => sfConn.rest(jobUrl + "/" + resultType, {withoutCache: true, responseType: "text"});
+    this.applyBulkResults(job, await getResults("successfulResults"), (row, result) => {
+      row[statusColumnIndex] = "Succeeded";
+      row[resultIdColumnIndex] = result.sf__Id || "";
+      row[actionColumnIndex] = importActionLabel(importAction, {created: result.sf__Created});
+      row[errorColumnIndex] = "";
+    });
+    this.applyBulkResults(job, await getResults("failedResults"), (row, result) => {
+      row[statusColumnIndex] = "Failed";
+      row[resultIdColumnIndex] = result.sf__Id || "";
+      row[actionColumnIndex] = "";
+      row[errorColumnIndex] = result.sf__Error || "";
+    });
+    if (jobState.state != "JobComplete") {
+      // Records not processed by an aborted job can be resumed, those of a failed job get the error of the job
+      this.applyBulkResults(job, await getResults("unprocessedRecords"), row => {
+        if (jobState.state == "Aborted") {
+          row[statusColumnIndex] = "Queued";
+        } else {
+          row[statusColumnIndex] = "Failed";
+          row[errorColumnIndex] = jobState.errorMessage || "Bulk API job " + jobId + " failed";
+        }
+      });
+      if (jobState.state == "Failed") {
+        this.isProcessingQueue = false; // The next jobs would most likely fail the same way
+      }
+    }
+    for (let row of job.rows) {
+      if (row[statusColumnIndex] == "Processing") {
+        row[statusColumnIndex] = "Failed";
+        row[errorColumnIndex] = "No result returned by Salesforce for this record, check Bulk API job " + jobId + " in Setup > Bulk Data Load Jobs";
+      }
     }
   }
 
+  // Applies each row of a Bulk API result CSV to the row of the job having the same key
+  applyBulkResults(job, csvText, applyResult) {
+    if (!csvText || !csvText.trim()) {
+      return;
+    }
+    let table = csvParse(csvText, ",");
+    if (table.length < 2) {
+      return;
+    }
+    let resultHeader = table[0].map(name => name.trim());
+    let lowerHeader = resultHeader.map(name => name.toLowerCase());
+    let keyIndexes = job.keyColumnNames.map(name => lowerHeader.indexOf(name.toLowerCase()));
+    if (keyIndexes.some(index => index < 0)) {
+      console.error("Bulk API results cannot be matched to the imported rows, missing columns", job.keyColumnNames, resultHeader);
+      return;
+    }
+    for (let resultRow of table.slice(1)) {
+      let candidates = job.rowsByKey.get(bulkResultKey(keyIndexes.map(index => resultRow[index])));
+      let row = candidates && candidates.shift();
+      if (!row) {
+        continue;
+      }
+      let result = {};
+      resultHeader.forEach((name, index) => { result[name] = resultRow[index] || ""; });
+      applyResult(row, result);
+    }
+  }
+
+}
+
+function bulkResultKey(values) {
+  return values.map(value => value == null ? "" : value).join("\u001f");
 }
 
 function csvSerialize(table, separator) {
@@ -1763,7 +1802,7 @@ class App extends React.Component {
             h("li", {}, "Enter the API name of the object to import"),
             h("li", {}, "Press the Run button")
           ),
-          h("p", {}, "Bulk API is not supported. Large data volumes may freeze or crash your browser.")
+          h("p", {}, "For large data volumes, select the Bulk API: records are sent in Bulk API 2.0 jobs, one job at a time. Cancel Queued aborts the running job. Other APIs may freeze or crash your browser with large data volumes.")
         ),
       ),
       h("div", {className: "area result-area"},
