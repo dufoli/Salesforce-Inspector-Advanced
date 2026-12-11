@@ -78,7 +78,6 @@ class Model {
       this.setData(data);
       this.updateAvailableActions();
       this.importAction = this.importType.endsWith("__mdt") ? "deleteMetadata" : "delete";
-      this.skipAllUnknownFields();
     }
     if (args.has("action")){
       const action = args.get("action");
@@ -86,6 +85,15 @@ class Model {
         throw new Error(`Invalid action: ${action}`);
       }
       this.importAction = action;
+    }
+    if (args.has("data")) {
+      // Skip unknown columns only once the object is described and the final action is known:
+      // before that columnList() is empty (or only Id for delete), and a skip is never undone by refreshColumn()
+      this.describeInfo.describeSobject(this.apiType == "Tooling", this.importType, sobjectDescribe => {
+        if (sobjectDescribe) {
+          this.skipAllUnknownFields();
+        }
+      });
     }
     if (this.importAction) {
       this.importActionName = this.allActions.filter(a => a.value == this.importAction).map(a => a.label).shift();
