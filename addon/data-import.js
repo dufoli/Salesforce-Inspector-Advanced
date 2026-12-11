@@ -224,8 +224,12 @@ class Model {
     //automatically select the SObject if possible
     let sobj = this.getSObject(data, header);
     if (sobj) {
-      //We avoid overwriting the Tooling option in case it was already set
-      this.apiType = sobj.endsWith("__mdt") ? "Metadata" : this.apiType === "Tooling" ? "Tooling" : "Enterprise";
+      // Keep the API chosen by the user or the import options (Tooling, Bulk...), only switch to/from Metadata which depends on the object
+      if (sobj.endsWith("__mdt")) {
+        this.apiType = "Metadata";
+      } else if (this.apiType == "Metadata") {
+        this.apiType = "Enterprise";
+      }
       this.updateAvailableActions();
       this.importType = sobj;
     }
@@ -233,7 +237,8 @@ class Model {
     if (this.hasIdColumn(header) && !this.importActionSelected && this.apiType != "Metadata") {
       this.importAction = "update";
     }
-    if (importOptions) {
+    // The import options win over the action guessed from the Id column
+    if (importOptions && this.allActions.some(a => a.value == importOptions.get("action"))) {
       this.importAction = importOptions.get("action");
     }
     this.importActionName = this.allActions.filter(a => a.value == this.importAction).map(a => a.label).shift();
@@ -846,7 +851,7 @@ class Model {
         formatCtx.dayIdx = index;
         index++;
       } else {
-        regexStr += remaining[0];
+        regexStr += remaining[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         remaining = remaining.substring(1);
       }
     }
@@ -854,7 +859,10 @@ class Model {
     return formatCtx;
   }
   convertDate(rowValue, format) {
-    let convertMatch = format.convertRegEx.exec(rowValue);
+    let convertMatch = rowValue ? format.convertRegEx.exec(rowValue) : null;
+    if (!convertMatch) {
+      return rowValue; // Empty or not matching the format: send as is, Salesforce reports the error on this record only
+    }
     return `${convertMatch[format.yearIdx]}-${convertMatch[format.monthIdx]}-${convertMatch[format.dayIdx]}`;
   }
   calculateDatetimeFormat(format) {
@@ -899,7 +907,7 @@ class Model {
         formatCtx.milliIdx = index;
         index++;
       } else {
-        regexStr += remaining[0];
+        regexStr += remaining[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         remaining = remaining.substring(1);
       }
     }
@@ -908,7 +916,10 @@ class Model {
   }
   convertDatetime(rowValue, format) {
     //TODO timezone yyyy-MM-ddTHH:mm:ss.SSS+FF:ff
-    let convertMatch = format.convertRegEx.exec(rowValue);
+    let convertMatch = rowValue ? format.convertRegEx.exec(rowValue) : null;
+    if (!convertMatch) {
+      return rowValue; // Empty or not matching the format: send as is, Salesforce reports the error on this record only
+    }
     if (format.milliIdx){
       return `${convertMatch[format.yearIdx]}-${convertMatch[format.monthIdx]}-${convertMatch[format.dayIdx]}T${convertMatch[format.hourIdx]}:${convertMatch[format.minuteIdx]}:${convertMatch[format.secondIdx]}.${convertMatch[format.milliIdx]}Z`;
     } else {
@@ -1559,16 +1570,14 @@ class App extends React.Component {
   }
   onImportUndelete(model){
     //reinit import table to remove __Status column to be able to undelete rows after deleting it
-    if (model.importData.importTable.header.find(c => c.columnValue == "__Status")) {
-      //get indexes to remove
-      const indices = model.importData.importTable.header.map((element, index) => element.columnValue.startsWith("__") ? index : undefined).filter(index => index !== undefined);
-      //remove indexes from header and data
-      model.importData.importTable.header = model.importData.importTable.header.filter((element, index) => !indices.includes(index));
-      model.importData.importTable.data = model.importData.importTable.data.map(innerArray => innerArray.filter((element, index) => !indices.includes(index)));
-
-      model.importCounts().Queued = model.importData.importTable.data.length;
-      model.updateImportTableResult();
+    let importTable = model.importData.importTable;
+    if (!importTable || !importTable.header.some(c => c.columnValue.toLowerCase() == "__status")) {
+      return;
     }
+    let keep = importTable.header.map(c => !c.columnValue.startsWith("__"));
+    let header = importTable.header.filter((c, index) => keep[index]);
+    let data = importTable.data.map(row => row.filter((cell, index) => keep[index]));
+    model.updateResult({header, data}); // Rebuilds counts and tagged rows from the new table
   }
   componentDidMount() {
     let {model} = this.props;
