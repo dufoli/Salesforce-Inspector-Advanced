@@ -64,7 +64,6 @@ class Model extends ApexAutocompleteModel {
     this.initialScript = "";
     this.describeInfo = new DescribeInfo(this.spinFor.bind(this), () => {
       this.editorAutocompleteHandler({newDescribe: true});
-      this.enableLogs();
       //TODO refresh list of field
       this.didUpdate();
     });
@@ -73,6 +72,11 @@ class Model extends ApexAutocompleteModel {
     this.showHelp = false;
     this.userId = null;
     this.timeout = null;
+    this.pollGeneration = 0;
+    this.enablingLogs = null;
+    this.loopRunId = 0;
+    this.loopTimer = null;
+    this.isLooping = false;
     this.winInnerHeight = 0;
     this.isWorking = false;
     this.executeStatus = "Ready";
@@ -294,11 +298,48 @@ class Model extends ApexAutocompleteModel {
       return null;
     });
   }
-  doExecute(loopIndex) {
+  execute() {
+    // a new run replaces a loop still running
+    this.cancelLoop();
+    this.loopRunId++;
+    this.isLooping = this.loopCount > 1;
+    this.doExecute(this.loopCount, this.loopRunId);
+  }
+  cancelLoop() {
+    clearTimeout(this.loopTimer);
+    this.loopTimer = null;
+    this.loopRunId++;
+    this.isLooping = false;
+  }
+  scheduleNextLoop(loopIndex, runId) {
+    if (runId != this.loopRunId) {
+      return;
+    }
+    if (loopIndex <= 0) {
+      this.isLooping = false;
+      this.didUpdate();
+      return;
+    }
+    if (this.loopDelay == 0) {
+      this.doExecute(loopIndex, runId);
+    } else {
+      this.loopTimer = setTimeout(() => {
+        this.loopTimer = null;
+        this.doExecute(loopIndex, runId);
+      }, this.loopDelay);
+    }
+  }
+  async doExecute(loopIndex, runId) {
     let vm = this; // eslint-disable-line consistent-this
-    //if polling have been stoped resume it.
+    if (runId != vm.loopRunId) {
+      return;
+    }
+    //if polling have been stoped resume it, the trace flag must be set before the script runs to get its log.
     if (!vm.isWorking) {
-      this.enableLogs();
+      await vm.enableLogs();
+      if (runId != vm.loopRunId) {
+        return;
+      }
     }
     vm.executeError = null;
     let script = vm.editor.value;
@@ -314,15 +355,7 @@ class Model extends ApexAutocompleteModel {
         vm.autocompleteProgress = {};
         loopIndex--;
         if (!result) {
-          if (loopIndex > 0 && vm.loopContinueOnError) {
-            if (vm.loopDelay == 0) {
-              vm.doExecute(loopIndex);
-            } else {
-              setTimeout(() => {
-                vm.doExecute(loopIndex);
-              }, vm.loopDelay);
-            }
-          }
+          vm.scheduleNextLoop(vm.loopContinueOnError ? loopIndex : 0, runId);
           return;
         }
         if (result.success != true) {
@@ -365,18 +398,15 @@ class Model extends ApexAutocompleteModel {
           }
           vm.scriptHistory.add({script});
         }
-        if (loopIndex > 0 && (result.success == true || (vm.loopContinueOnError && result.compiled == true))) {
-          if (vm.loopDelay == 0) {
-            vm.doExecute(loopIndex);
-          } else {
-            setTimeout(() => {
-              vm.doExecute(loopIndex);
-            }, vm.loopDelay);
-          }
-        }
+        vm.scheduleNextLoop((result.success == true || (vm.loopContinueOnError && result.compiled == true)) ? loopIndex : 0, runId);
       }));
   }
   stopExecute() {
+    // stop the loop first, polling is stopped by a second click
+    if (this.isLooping) {
+      this.cancelLoop();
+      return;
+    }
     this.disableLogs();
   }
   disableLogs() {
@@ -408,7 +438,18 @@ class Model extends ApexAutocompleteModel {
       onNo();
     }
   }
-  async enableLogs() {
+  enableLogs() {
+    if (this.isWorking) {
+      return Promise.resolve();
+    }
+    if (!this.enablingLogs) {
+      this.enablingLogs = this.startPolling().finally(() => {
+        this.enablingLogs = null;
+      });
+    }
+    return this.enablingLogs;
+  }
+  async startPolling() {
     try {
       let {userId} = await sfConn.getUserInfo();
       await enableTraceFlag(this.sfHost, userId, "DEVELOPER_LOG");
@@ -421,18 +462,33 @@ class Model extends ApexAutocompleteModel {
     }
     const debugTimeInMs = debugLogMinutes() * 60 * 1000;
     let vm = this; // eslint-disable-line consistent-this
+    let generation = ++vm.pollGeneration;
     vm.isWorking = true;
     vm.executeStatus = "Polling logs";
     //after 15 min auto disable logs
+    clearTimeout(this.timeout);
     this.timeout = setTimeout(() => {
       vm.resumePolling();
     }, debugTimeInMs);
+    vm.didUpdate();
 
-    //start to poll logs
-    vm.pollLogs(vm);
+    //start to poll logs, a loop of a previous generation stops at its next response
+    vm.pollLogs(vm, generation).catch(error => {
+      console.error(error);
+      if (generation == vm.pollGeneration) {
+        vm.pollingFailed("Polling of logs failed: " + (error && error.message ? error.message : error));
+      }
+    });
+  }
+  pollingFailed(message) {
+    clearTimeout(this.timeout);
+    this.isWorking = false;
+    this.executeStatus = "Error";
+    this.executeError = message;
+    this.didUpdate();
   }
 
-  async pollLogs(vm) {
+  async pollLogs(vm, generation) {
     await this.queryLogsAndJobs(vm);
     await this.queryTestResults(vm);
     let pollId = 1;
@@ -455,8 +511,7 @@ class Model extends ApexAutocompleteModel {
       handshake = handshake[0];
     }
     if (handshake == null || !handshake.successful) {
-      console.log("handshake failed");
-      return;
+      throw new Error("handshake failed" + (handshake && handshake.error ? ": " + handshake.error : ""));
     }
 
     let subResponse = await sfConn.rest("/cometd/" + apiVersion, {
@@ -478,12 +533,11 @@ class Model extends ApexAutocompleteModel {
     });
 
     if (subResponse == null || !Array.isArray(subResponse) || !subResponse[0].successful) {
-      console.log("subscription failed");
-      return;
+      throw new Error("subscription failed" + (Array.isArray(subResponse) && subResponse[0] && subResponse[0].error ? ": " + subResponse[0].error : ""));
     }
     // other topic of dev console : /systemTopic/ApexExecutionOverlayResult /systemTopic/TestResult /systemTopic/ContainerDeployStateChange
     let advice = null;
-    while (vm.isWorking) {
+    while (vm.isWorking && generation == vm.pollGeneration) {
       let response = await sfConn.rest("/cometd/" + apiVersion, {
         method: "POST",
         body: [
@@ -498,12 +552,11 @@ class Model extends ApexAutocompleteModel {
         headers: {}
       });
       pollId++;
-      if (response == null || !Array.isArray(response)) {
-        vm.executeStatus = "Error";
-        vm.executeError = "Polling failed with empty response.";
-        vm.isWorking = false;
-        console.log("polling failed");
+      if (generation != vm.pollGeneration || !vm.isWorking) {
         return;
+      }
+      if (response == null || !Array.isArray(response)) {
+        throw new Error("empty response");
       }
       /**
      [
@@ -523,11 +576,7 @@ class Model extends ApexAutocompleteModel {
      */
       let rspFailed = response.find(rsp => rsp == null || (rsp.data == null && !rsp.successful));
       if (rspFailed) {
-        vm.executeStatus = "Error";
-        vm.executeError = rspFailed.error;
-        vm.isWorking = false;
-        console.log("polling failed:" + rspFailed.error);
-        return;
+        throw new Error(rspFailed.error);
       }
       let arsp = response.find(rsp => rsp != null && rsp.successful);
       if (arsp) {
@@ -615,7 +664,7 @@ class Model extends ApexAutocompleteModel {
         vm.isWorking = false;
         vm.executeStatus = "Error";
         vm.executeError = "UNEXPECTED EXCEPTION:" + error;
-        vm.logs = null;
+        vm.jobs = null;
       });
   }
   setResultsFilter(value) {
@@ -985,7 +1034,7 @@ class App extends React.Component {
   }
   onExecute() {
     let {model} = this.props;
-    model.doExecute(model.loopCount);
+    model.execute();
     model.didUpdate();
   }
   onCopyScript() {
@@ -1220,11 +1269,16 @@ class App extends React.Component {
     model.loadApexClasses().catch(error => console.error(error));
     //call to get all Sobject during load
     model.describeInfo.describeGlobal(false);
+    model.enableLogs();
 
     addEventListener("keydown", e => {
+      // a shortcut handled by another field (AI prompt) must not run the script
+      if (e.defaultPrevented || this.state.showAIModal) {
+        return;
+      }
       if ((e.ctrlKey && e.key == "Enter") || e.key == "F5") {
         e.preventDefault();
-        model.doExecute(model.loopCount);
+        model.execute();
         model.didUpdate();
       }
     });
@@ -1348,7 +1402,7 @@ class App extends React.Component {
           h("span", {className: "result-status flex-right"},
             h("input", {placeholder: "Filter Results", type: "search", className: "text-control search-control", value: model.resultsFilter, onInput: this.onResultsFilterInput}),
             h("span", {}, model.executeStatus),
-            h("button", {className: "cancel-btn", disabled: !model.isWorking, onClick: this.onStopExecute}, "Stop polling logs"),
+            h("button", {className: "cancel-btn", disabled: !model.isWorking && !model.isLooping, onClick: this.onStopExecute}, model.isLooping ? "Stop loop" : "Stop polling logs"),
             h("button", {onClick: this.openEmptyLog}, "Open empty logs"),
             h("button", {onClick: this.deleteAllLog, className: "delete-btn"}, "Delete all logs"),
             h("button", {onClick: this.runTests, disabled: (model.testStatus == "STARTED")}, model.runningTestId ? "Stop Unit Tests" : "Run All Unit Tests"),
