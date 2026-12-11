@@ -320,7 +320,8 @@ export class Editor extends React.Component {
         }
         return;
       case "Enter":
-        if (model.displaySuggestion && model.activeSuggestion != -1) {
+        //Ctrl+Enter runs the query/script, it does not insert the suggestion
+        if (model.displaySuggestion && model.activeSuggestion != -1 && !e.ctrlKey && !e.metaKey) {
           e.preventDefault();
           model.selectSuggestion();
           return;

@@ -18,6 +18,12 @@
 - Data Export: a batch size of 0 or empty no longer freezes the tab, the export shows an error instead
 - Data Export: "Format Query" no longer cuts the query at a character it does not know (e.g. `LAST_N_DAYS:30`, `-5`, `''`), can be undone, and does nothing on GraphQL queries
 - Data Export: the autocomplete no longer fails after an operator following a function, e.g. `HAVING COUNT(Id) > `
+- Data Export: Stop now cancels a GraphQL query, ends a Bulk query (the job is aborted in Salesforce and Run Export is enabled again) and stops a SOSL search without an "UNEXPECTED EXCEPTION"
+- Data Export: Ctrl+Enter and F5 no longer start a second export while one is running, Ctrl+Enter in the "Generate with AI" window no longer runs the query, and Ctrl+Enter with the suggestion list open runs the query instead of inserting the suggestion (also in Apex Runner and the other editors)
+- Data Export: Query Plan removes the comments of the query as the export does, and shows its result after a failed export
+- Data Export: comments after an empty string (`''`) are removed before running the query
+- Data Export: suggested values containing a quote (e.g. `O'Brien`) are escaped; `LinkedEntity.Type` suggests object names; after a condition written without spaces (`Amount>5`) the suggestions are AND/OR instead of operators
+- Data Export: copying a large unfiltered result no longer builds an HTML table of all the records (only up to 1000 records)
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

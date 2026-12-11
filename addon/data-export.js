@@ -2,7 +2,7 @@
 import {sfConn, apiVersion} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
-import {Enumerable, DescribeInfo, copyToClipboard, s, tableToHtml, recordTableToArray} from "./data-load.js";
+import {Enumerable, DescribeInfo, copyToClipboard, s, soqlString, tableToHtml, recordTableToArray} from "./data-load.js";
 import {csvParse} from "./csv-parse.js";
 import {QueryHistory, HistoryBox} from "./history-box.js";
 import {Editor, EditHistory} from "./editor.js";
@@ -307,7 +307,8 @@ class Model {
   copyAsExcel() {
     let csv = this.exportedData.csvSerialize("\t");
     let html = null;
-    if (this.exportedData.countOfVisibleRecords <= 1000) {
+    //countOfVisibleRecords is null until the results are filtered or sorted
+    if ((this.exportedData.countOfVisibleRecords ?? this.exportedData.records.length) <= 1000) {
       let tableArray = recordTableToArray(this.exportedData);
       html = tableArray ? tableToHtml(tableArray) : null;
     }
@@ -317,7 +318,8 @@ class Model {
     let separator = getSeparator();
     let csv = this.exportedData.csvSerialize(separator);
     let html = null;
-    if (this.exportedData.countOfVisibleRecords <= 1000) {
+    //countOfVisibleRecords is null until the results are filtered or sorted
+    if ((this.exportedData.countOfVisibleRecords ?? this.exportedData.records.length) <= 1000) {
       let tableArray = recordTableToArray(this.exportedData);
       html = tableArray ? tableToHtml(tableArray) : null;
     }
@@ -1378,7 +1380,7 @@ class Model {
           results: new Enumerable(data.records)
             .map(record => record[contextValueField.field.name])
             .filter(value => value)
-            .map(value => ({value: "'" + value + "'", title: value, suffix: " ", rank: 1, autocompleteType: "fieldValue"}))
+            .map(value => ({value: soqlString(value), title: value, suffix: " ", rank: 1, autocompleteType: "fieldValue"}))
             .toArray()
             .sort(this.resultsSort(searchTerm))
         };
@@ -1630,8 +1632,8 @@ class Model {
       };
       return;
     }
-    let isAfterHaving = query.substring(0, selStart).match(/[\n\s()]+(HAVING)[\n\s()]+[a-zA-Z0-9.-_()]+[\n\s()]+\S*$/i);
-    let isOperator = isAfterWhere && (isAfterHaving || (!isAfterOrderBy && !isAfterGroupBy && query.substring(0, selStart).match(/[\n\s()]+(AND|WHERE|OR)[\n\s()]+[a-zA-Z0-9.-_()]+[\n\s()]+\S*$/i)));
+    let isAfterHaving = query.substring(0, selStart).match(/[\n\s()]+(HAVING)[\n\s()]+[a-zA-Z0-9._()-]+[\n\s()]+\S*$/i);
+    let isOperator = isAfterWhere && (isAfterHaving || (!isAfterOrderBy && !isAfterGroupBy && query.substring(0, selStart).match(/[\n\s()]+(AND|WHERE|OR)[\n\s()]+[a-zA-Z0-9._()-]+[\n\s()]+\S*$/i)));
     let isBooleanOperator = isAfterWhere && !isAfterOrderBy && !isAfterGroupBy && !isFieldValue && !isOperator && query.substring(0, selStart).match(/(\s*[<>=!]+|(?:\s+not)?\s+(includes|excludes|in)\s*\(|\s+like)\s*\(?(?:[^,]*,)*('?[^'\s]*'?)\s+$/i);
 
     if (isFieldValue) {
@@ -1650,7 +1652,7 @@ class Model {
         && (contextPath.toLowerCase().endsWith("who.")
         || contextPath.toLowerCase().endsWith("what.")
         || contextPath.toLowerCase().endsWith("owner.")
-        || contextPath.toLowerCase().endsWith("LinkedEntity."))) {
+        || contextPath.toLowerCase().endsWith("linkedentity."))) {
         this.autocompleteObject(vm, ctrlSpace);
         return;
       }
@@ -1677,7 +1679,7 @@ class Model {
         return;
       }
       let ar = new Enumerable(contextValueFields).flatMap(function* ({field}) {
-        yield* field.picklistValues.map(pickVal => ({value: "'" + pickVal.value + "'", title: pickVal.label ?? pickVal.value, suffix: " ", rank: 1, autocompleteType: "picklistValue", dataType: ""}));
+        yield* field.picklistValues.map(pickVal => ({value: soqlString(pickVal.value), title: pickVal.label ?? pickVal.value, suffix: " ", rank: 1, autocompleteType: "picklistValue", dataType: ""}));
         if (field.type == "boolean") {
           yield {value: "true", title: "true", suffix: " ", rank: 1};
           yield {value: "false", title: "false", suffix: " ", rank: 1};
@@ -2403,9 +2405,10 @@ class Model {
           finalQuery += remaining.substring(0, commentMatch.index + 1);
           newQuery += remaining.substring(0, commentMatch.index + 1);
           remaining = remaining.substring(commentMatch.index + 1);
-          let match = remaining.match(/[^\\]'/);
+          //closing quote, the string may be empty ('') and contain escaped characters ('O\'Brien')
+          let match = remaining.match(/^(?:[^'\\]|\\.)*'/);
           if (match) {
-            endIndex = match.index + 1;
+            endIndex = match[0].length - 1;
           } else {
             endIndex = -1;
           }
@@ -2506,7 +2509,8 @@ class Model {
     function batchHandler(batch) {
       return batch.catch(err => {
         if (err.name == "AbortError") {
-          return {records: [], done: true, totalSize: -1};
+          //empty result in the shape of each mode (SOQL, SOSL, GraphQL)
+          return {records: [], searchRecords: [], data: {uiapi: {query: {}}}, done: true, totalSize: -1};
         }
         throw err;
       }).then(async data => {
@@ -2677,6 +2681,16 @@ class Model {
     if (this.bulkPollInterval) {
       clearInterval(this.bulkPollInterval);
       this.bulkPollInterval = null;
+      this.isWorking = false;
+      this.exportStatus = "Bulk Query stopped.";
+      this.exportError = null;
+      //abort the job, so that Salesforce stops processing it
+      if (this.bulkJobId) {
+        sfConn.rest("/services/data/v" + apiVersion + "/jobs/query/" + this.bulkJobId, {method: "PATCH", body: {state: "Aborted"}})
+          .then(() => { this.bulkJobStatus = "Aborted"; this.didUpdate(); })
+          .catch(err => console.warn("Could not abort the bulk job", err));
+      }
+      this.didUpdate();
     }
     if (this.exportProgress.abort) {
       this.exportProgress.abort();
@@ -2781,9 +2795,12 @@ class Model {
     }
 
     // Poll every 10 seconds
-    this.bulkPollInterval = setInterval(async () => {
+    let pollInterval = this.bulkPollInterval = setInterval(async () => {
       try {
         const job = await this.getBulkJobStatus(jobId);
+        if (this.bulkPollInterval !== pollInterval) {
+          return; // stopped (or another job started) while the status was requested
+        }
         this.bulkJobStatus = job.state;
 
         if (job.state === "JobComplete") {
@@ -2854,7 +2871,7 @@ class Model {
   callRest(query){
     let queryMethod = this.getQueryMethod();
     if (this.isGraphMode()){
-      return sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod, {method: "POST", body: {"query": "query Objects " + query}}, {progressHandler: this.exportProgress});
+      return sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod, {method: "POST", body: {"query": "query Objects " + query}, progressHandler: this.exportProgress});
     } else {
       return sfConn.rest("/services/data/v" + apiVersion + "/" + queryMethod + "/?q=" + encodeURIComponent(query), {progressHandler: this.exportProgress});
     }
@@ -2862,8 +2879,12 @@ class Model {
   doQueryPlan(){
     let vm = this; // eslint-disable-line consistent-this
     let exportedData = new RecordTable(st => { vm.exportStatus = st; }, vm);
-    vm.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/query/?explain=" + encodeURIComponent(vm.editor.value)).then(async res => {
+    //comments are removed as for an export
+    let query = this.cleanupQuery(vm.editor.value, vm);
+    vm.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/query/?explain=" + encodeURIComponent(query)).then(async res => {
       await exportedData.addToTable(res.plans);
+      vm.isWorking = false;
+      vm.exportError = null;
       vm.exportStatus = "";
       vm.performancePoints = [];
       vm.exportedData = exportedData;
@@ -3259,8 +3280,12 @@ class App extends React.Component {
     model.autocompleteResultBox = this.refs.autocompleteResultBox;
 
     addEventListener("keydown", e => {
-      if ((e.ctrlKey && e.key == "Enter") || e.key == "F5") {
+      //defaultPrevented: the key was handled by a field of the page, e.g. Ctrl+Enter in the AI modal
+      if (((e.ctrlKey && e.key == "Enter") || e.key == "F5") && !e.defaultPrevented) {
         e.preventDefault();
+        if (model.isWorking) {
+          return; // the running export has to be stopped first
+        }
         model.doExport();
         model.didUpdate();
       }
