@@ -131,7 +131,8 @@ export let sfConn = {
 
   async rest(url, options = {}) {
     //options are kept as given, to replay the request with another session
-    let {logErrors = true, method = "GET", api = "normal", body = undefined, bodyType = "json", responseType = "json", headers = {}, progressHandler = null, withoutCache = false} = options;
+    //onResponseHeaders: called on success with a function returning a header of the response (e.g. Sforce-Locator of Bulk API 2.0)
+    let {logErrors = true, method = "GET", api = "normal", body = undefined, bodyType = "json", responseType = "json", headers = {}, progressHandler = null, withoutCache = false, onResponseHeaders = null} = options;
     const requestUrl = url;
     if (!this.instanceHostname) {
       throw new Error("Instance Hostname not found");
@@ -196,6 +197,9 @@ export let sfConn = {
       xhr.send(body);
     });
     if (xhr.status >= 200 && xhr.status < 300) {
+      if (onResponseHeaders) {
+        onResponseHeaders(name => xhr.getResponseHeader(name));
+      }
       return xhr.response;
     } else if (xhr.status == 0) {
       if (logErrors) { console.error("Received no response from Salesforce REST API", xhr); }

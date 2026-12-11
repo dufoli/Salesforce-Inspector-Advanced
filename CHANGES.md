@@ -24,6 +24,9 @@
 - Data Export: comments after an empty string (`''`) are removed before running the query
 - Data Export: suggested values containing a quote (e.g. `O'Brien`) are escaped; `LinkedEntity.Type` suggests object names; after a condition written without spaces (`Amount>5`) the suggestions are AND/OR instead of operators
 - Data Export: copying a large unfiltered result no longer builds an HTML table of all the records (only up to 1000 records)
+- Data Export: "Download Results" of a Bulk query downloads all the result pages, it only got the first one on large results
+- Data Export: a query with batch parameters (`$1`) runs its batches one after the other; the status shows the progress by batch and the total of all batches, and Run Export stays disabled until the last batch
+- Data Export: GraphQL shows the values of the fields instead of `{value: ...}` objects, child relationships like subqueries, supports `uiapi { aggregate { ... } }` queries, and shows the GraphQL errors of an invalid query
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

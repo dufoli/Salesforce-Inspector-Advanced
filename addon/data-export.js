@@ -2506,11 +2506,12 @@ class Model {
       vm.markPerf();
       vm.updatedExportedData();
     }
-    function batchHandler(batch) {
+    // batchInfo, for a query run in batches ($1 replaced by a range of the variable data): {index, count, totalBefore}
+    function batchHandler(batch, batchInfo = null) {
       return batch.catch(err => {
         if (err.name == "AbortError") {
           //empty result in the shape of each mode (SOQL, SOSL, GraphQL)
-          return {records: [], searchRecords: [], data: {uiapi: {query: {}}}, done: true, totalSize: -1};
+          return {records: [], searchRecords: [], data: {uiapi: {query: {}}}, done: true, totalSize: -1, aborted: true};
         }
         throw err;
       }).then(async data => {
@@ -2521,19 +2522,22 @@ class Model {
           recs = exportedData.records.length;
           total = exportedData.totalSize;
         } else if (vm.isGraphMode()) {
+          if (!data.data || !data.data.uiapi) {
+            //GraphQL errors come with a 200 status, and no data when the query is invalid
+            let err = new Error((data.errors || []).map(error => error.message).join("\n") || "No data in the GraphQL response");
+            err.name = "SalesforceRestError";
+            throw err;
+          }
           let records = [];
-          for (const sobjectType in data.data.uiapi.query) {
-            data.data.uiapi.query[sobjectType].edges.forEach(e => {
-              let result = {};
-              result.attributes = {type: sobjectType};
-              for (const prop in e.node) {
-                if (typeof e.node[prop] === "object") {
-                  result[prop] = e.node[prop].value;
-                }
-                result[prop] = e.node[prop];
+          //uiapi.query gives records, uiapi.aggregate gives the aggregated values of each group
+          for (const mode of ["query", "aggregate"]) {
+            let objects = data.data.uiapi[mode] || {};
+            for (const sobjectType in objects) {
+              for (const edge of (objects[sobjectType] && objects[sobjectType].edges) || []) {
+                let node = mode == "aggregate" ? edge.node && edge.node.aggregate : edge.node;
+                records.push(Object.assign({attributes: {type: sobjectType}}, graphqlNodeToRecord(node)));
               }
-              records.push(result);
-            });
+            }
           }
           await exportedData.addToTable(records);
           recs = exportedData.records.length;
@@ -2543,12 +2547,13 @@ class Model {
           recs = exportedData.records.length;
           total = exportedData.totalSize;
           if (data.totalSize != -1) {
-            exportedData.totalSize = data.totalSize;
-            total = data.totalSize;
+            //with batches, the total adds the totals of the previous batches
+            exportedData.totalSize = (batchInfo ? batchInfo.totalBefore : 0) + data.totalSize;
+            total = exportedData.totalSize;
           }
         }
         if (!vm.isSearchMode() && !vm.isGraphMode() && !data.done) {
-          let pr = batchHandler(sfConn.rest(data.nextRecordsUrl, {progressHandler: vm.exportProgress}));
+          let pr = batchHandler(sfConn.rest(data.nextRecordsUrl, {progressHandler: vm.exportProgress}), batchInfo);
           vm.isWorking = true;
           vm.exportStatus = `Exporting... Completed ${recs} of ${total} record${s(total)}.`;
           vm.exportError = null;
@@ -2557,6 +2562,16 @@ class Model {
           vm.updatedExportedData();
           vm.didUpdate();
           return pr;
+        }
+        if (batchInfo && batchInfo.index < batchInfo.count - 1 && !data.aborted) {
+          //more batches to run: the export is not finished
+          vm.isWorking = true;
+          vm.exportStatus = `Exporting... Completed batch ${batchInfo.index + 1} of ${batchInfo.count}, ${recs} record${s(recs)}.`;
+          vm.exportError = null;
+          vm.exportedData = exportedData;
+          vm.markPerf();
+          vm.updatedExportedData();
+          return null;
         }
         //save query with comments
         vm.queryHistory.add({query: vm.editor.value, useToolingApi: exportedData.isTooling, apiType: vm.apiType});
@@ -2608,12 +2623,18 @@ class Model {
         vm.updatedExportedData();
         return;
       }
-      vm.spinFor(Promise.all(vm.sliceArrayIntoGroups(vm.variableData, vm.batchSize).map(range => {
-        let subquery = query.replace("$1", range.join(","));
-        return batchHandler(vm.callRest(subquery))
-          .catch(onError);
-      }
-      )));
+      //one batch after the other: the status and the total stay right, and the org is not flooded with parallel queries
+      let batches = vm.sliceArrayIntoGroups(vm.variableData, vm.batchSize);
+      vm.spinFor((async () => {
+        for (let index = 0; index < batches.length; index++) {
+          let subquery = query.replace("$1", batches[index].join(","));
+          let totalBefore = Math.max(exportedData.totalSize, 0);
+          await batchHandler(vm.callRest(subquery), {index, count: batches.length, totalBefore}).catch(onError);
+          if (!vm.isWorking) {
+            break; // stopped, or failed
+          }
+        }
+      })());
     } else {
       vm.spinFor(batchHandler(vm.callRest(query))
         .catch(onError));
@@ -2768,20 +2789,39 @@ class Model {
     }
   }
 
+  // Returns the CSV of all the result pages, as a list of parts (a single string could exceed the maximum string length on large jobs).
+  // Bulk API 2.0 splits large results in pages: each response gives the locator of the next page in the Sforce-Locator header ("null" for the last one).
   async downloadBulkJobResults(jobId) {
     try {
-      const results = await sfConn.rest(
-        "/services/data/v" + apiVersion + "/jobs/query/" + jobId + "/results",
-        {
-          method: "GET",
-          withoutCache: true,
-          responseType: "text",
-          headers: {
-            "Accept": "text/csv"
+      let parts = [];
+      let locator = null;
+      do {
+        let getHeader = null;
+        let page = await sfConn.rest(
+          "/services/data/v" + apiVersion + "/jobs/query/" + jobId + "/results" + (locator ? "?locator=" + encodeURIComponent(locator) : ""),
+          {
+            method: "GET",
+            withoutCache: true,
+            responseType: "text",
+            headers: {
+              "Accept": "text/csv"
+            },
+            onResponseHeaders: get => { getHeader = get; }
           }
+        );
+        if (parts.length > 0) {
+          //each page repeats the header line
+          let headerEnd = page.indexOf("\n");
+          page = headerEnd > -1 ? page.substring(headerEnd + 1) : "";
         }
-      );
-      return results;
+        parts.push(page);
+        locator = getHeader && getHeader("Sforce-Locator");
+        if (locator && locator != "null") {
+          this.exportStatus = `Downloading results... page ${parts.length + 1}`;
+          this.didUpdate();
+        }
+      } while (locator && locator != "null");
+      return parts;
     } catch (error) {
       console.error("Error downloading bulk job results:", error);
       throw error;
@@ -2846,7 +2886,7 @@ class Model {
       this.exportError = null;
       this.didUpdate();
 
-      const csvData = await this.downloadBulkJobResults(this.bulkJobId);
+      const csvParts = await this.downloadBulkJobResults(this.bulkJobId);
 
       // Create download link
       const date = new Date();
@@ -2854,7 +2894,7 @@ class Model {
       const downloadLink = document.createElement("a");
       downloadLink.download = `bulk-export${timestamp}.csv`;
       const BOM = "\uFEFF";
-      const bb = new Blob([BOM, csvData], {type: "text/csv;charset=utf-8"});
+      const bb = new Blob([BOM, ...csvParts], {type: "text/csv;charset=utf-8"});
       downloadLink.href = window.URL.createObjectURL(bb);
       downloadLink.click();
 
@@ -3533,6 +3573,26 @@ class App extends React.Component {
     initButton(sfHost, true);
   });
 
+}
+
+// Converts a GraphQL UI API node to a record as returned by the REST query API:
+// a field {value: x} becomes x, a child relationship {edges: [{node}]} becomes {records: [...]} (shown like a subquery),
+// a parent relationship or an aggregate ({count: {value: 5}}) stays an object, shown as Field.subfield columns
+function graphqlNodeToRecord(node) {
+  let record = {};
+  for (const prop in node || {}) {
+    let value = node[prop];
+    if (value == null || typeof value != "object") {
+      record[prop] = value;
+    } else if ("value" in value) {
+      record[prop] = value.value;
+    } else if (Array.isArray(value.edges)) {
+      record[prop] = {records: value.edges.map(edge => graphqlNodeToRecord(edge.node))};
+    } else {
+      record[prop] = graphqlNodeToRecord(value);
+    }
+  }
+  return record;
 }
 
 function getLinkTarget(e) {
