@@ -78,6 +78,7 @@ class Model extends ApexAutocompleteModel {
     this.loopTimer = null;
     this.isLooping = false;
     this.testRunCheckTimer = null;
+    this.lastExecuteOperation = null;
     this.winInnerHeight = 0;
     this.isWorking = false;
     this.executeStatus = "Ready";
@@ -140,7 +141,8 @@ class Model extends ApexAutocompleteModel {
       //skip header line
       for (let i = 1; i < this.logs.table.length; i++) {
         const row = this.logs.table[i];
-        if (row[c]){
+        // format the raw size once: the cells are formatted in place and this runs again on each filter
+        if (typeof row[c] == "number") {
           row[c] = makeReadableSize(row[c]);
         }
       }
@@ -344,7 +346,7 @@ class Model extends ApexAutocompleteModel {
     }
     vm.executeError = null;
     let script = vm.editor.value;
-    vm.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/tooling/executeAnonymous/?anonymousBody=" + encodeURIComponent(script), {})
+    vm.spinFor(vm.executeAnonymous(script)
       .catch(error => {
         console.error(error);
         vm.executeStatus = "Error";
@@ -383,7 +385,7 @@ class Model extends ApexAutocompleteModel {
         } else if (loopIndex == this.loopCount - 1) {
           //open only the first log
           if (this.openLogOnExecute) {
-            let logQuery = `SELECT Id FROM ApexLog WHERE Operation='/services/data/v${apiVersion}/tooling/executeAnonymous/' AND LogUserId='${this.userId}' ORDER BY StartTime DESC LIMIT 1`;
+            let logQuery = `SELECT Id FROM ApexLog WHERE Operation='${vm.lastExecuteOperation}' AND LogUserId='${this.userId}' ORDER BY StartTime DESC LIMIT 1`;
             vm.spinFor(sfConn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent(logQuery), {})
               .then(logResult => {
                 if (logResult && logResult.records && logResult.records.length > 0) {
@@ -401,6 +403,36 @@ class Model extends ApexAutocompleteModel {
         }
         vm.scheduleNextLoop((result.success == true || (vm.loopContinueOnError && result.compiled == true)) ? loopIndex : 0, runId);
       }));
+  }
+  async queryAllLogIds() {
+    let ids = [];
+    let result = await sfConn.rest(`/services/data/v${apiVersion}/query/?q=${encodeURIComponent("SELECT Id FROM ApexLog")}`, {});
+    ids.push(...result.records.map(r => r.Id));
+    while (!result.done && result.nextRecordsUrl) {
+      result = await sfConn.rest(result.nextRecordsUrl, {});
+      ids.push(...result.records.map(r => r.Id));
+    }
+    return ids;
+  }
+  async executeAnonymous(script) {
+    let url = "/services/data/v" + apiVersion + "/tooling/executeAnonymous/?anonymousBody=" + encodeURIComponent(script);
+    if (url.length <= MAX_EXECUTE_ANONYMOUS_URL_LENGTH) {
+      this.lastExecuteOperation = "/services/data/v" + apiVersion + "/tooling/executeAnonymous/";
+      return sfConn.rest(url, {});
+    }
+    // the REST API takes the script in the URL: a long script goes through the SOAP Apex API, which takes it in the body
+    let wsdl = sfConn.wsdl(apiVersion, "Apex");
+    this.lastExecuteOperation = wsdl.servicePortAddress;
+    let result = await sfConn.soap(wsdl, "executeAnonymous", {String: script});
+    return {
+      compiled: result.compiled == "true",
+      success: result.success == "true",
+      line: result.line != null && result.line !== "" ? parseInt(result.line) : -1,
+      column: result.column != null && result.column !== "" ? parseInt(result.column) : -1,
+      compileProblem: result.compileProblem || null,
+      exceptionMessage: result.exceptionMessage || null,
+      exceptionStackTrace: result.exceptionStackTrace || null
+    };
   }
   stopExecute() {
     // stop the loop first, polling is stopped by a second click
@@ -765,7 +797,7 @@ class Model extends ApexAutocompleteModel {
       let itm;
       if (q.name){
         itm = {value: q.script, label: q.name, name: q.name, favorite: true, tags: q.tags || []};
-      } else if (q.script.includes(delimiter)){
+      } else if (!("name" in q) && q.script.includes(delimiter)){
         itm = {label: q.script.split(delimiter)[0], favorite: true, tags: q.tags || []};
         itm.name = itm.label;
         itm.value = q.script.substring(itm.label.length + 1);
@@ -812,7 +844,7 @@ class Model extends ApexAutocompleteModel {
       // For saved scripts (favorites), find and update in savedHistory
       // Match by script value (name might be changing, so don't match by name)
       let itm = this.savedHistory.list.find(item =>
-        item.script == history.value
+        item.script == history.value || (!("name" in item) && item.script == history.label + ":" + history.value)
       );
       if (itm) {
         // Use tags from history if provided, otherwise preserve existing tags
@@ -1123,18 +1155,22 @@ class App extends React.Component {
   }
   deleteAllLog(e){
     let {model} = this.props;
-    sfConn.rest(`/services/data/v${apiVersion}/query/?q=SELECT+Id+FROM+Apexlog`, {}).then(result => {
+    // read the event before the query: it may be reused once the handler returns
+    let target = getLinkTarget(e);
+    model.spinFor(model.queryAllLogIds().then(ids => {
       let separator = getSeparator();
       let data = `"_"${separator}"Id"\r\n`;
-      data += result.records.map(r => `"[Apexlog]"${separator}"${r.Id}"`).join("\r\n");
+      data += ids.map(id => `"[Apexlog]"${separator}"${id}"`).join("\r\n");
       let encodedData = window.btoa(data);
       let args = new URLSearchParams();
       args.set("host", model.sfHost);
       args.set("data", encodedData);
-      window.open("data-import.html?" + args, getLinkTarget(e));
+      window.open("data-import.html?" + args, target);
     }).catch(error => {
       console.error(error);
-    });
+      model.executeError = "Failed to list the logs: " + (error && error.message ? error.message : error);
+    }));
+    model.didUpdate();
   }
   runTests() {
     let {model} = this.props;
@@ -1577,6 +1613,8 @@ function getSeparator() {
   }
   return separator;
 }
+// Salesforce rejects request lines over about 16 KB
+const MAX_EXECUTE_ANONYMOUS_URL_LENGTH = 14000;
 function makeReadableSize(size) {
   let isize = parseInt(size);
   if (isNaN(isize)){
