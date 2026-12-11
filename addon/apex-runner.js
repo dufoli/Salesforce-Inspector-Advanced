@@ -77,6 +77,7 @@ class Model extends ApexAutocompleteModel {
     this.loopRunId = 0;
     this.loopTimer = null;
     this.isLooping = false;
+    this.testRunCheckTimer = null;
     this.winInnerHeight = 0;
     this.isWorking = false;
     this.executeStatus = "Ready";
@@ -618,6 +619,7 @@ class Model extends ApexAutocompleteModel {
         vm.executeError = "UNEXPECTED EXCEPTION:" + error;
         vm.tests = null;
       });
+      await vm.checkTestRunEnded();
     }
     await vm.batchHandler(sfConn.rest("/services/data/v" + apiVersion + "/tooling/query/?q=" + encodeURIComponent(querycoverages), {}), vm, coverages, () => {
       vm.coverages = coverages;
@@ -629,6 +631,64 @@ class Model extends ApexAutocompleteModel {
       vm.executeError = "UNEXPECTED EXCEPTION:" + error;
       vm.coverages = null;
     });
+  }
+  async cancelTests() {
+    let runningTestId = this.runningTestId;
+    let query = `SELECT Id FROM ApexTestQueueItem WHERE Status NOT IN ('Completed', 'Failed', 'Aborted') AND ParentJobId = '${runningTestId}'`;
+    let records = [];
+    let result = await sfConn.rest(`/services/data/v${apiVersion}/query/?q=${encodeURIComponent(query)}`, {});
+    records.push(...result.records);
+    while (!result.done && result.nextRecordsUrl) {
+      result = await sfConn.rest(result.nextRecordsUrl, {});
+      records.push(...result.records);
+    }
+    let errors = [];
+    // sObject Collections update: 200 records per request
+    for (let i = 0; i < records.length; i += 200) {
+      let body = {
+        allOrNone: false,
+        records: records.slice(i, i + 200).map(r => ({attributes: {type: "ApexTestQueueItem"}, Id: r.Id, Status: "Aborted"}))
+      };
+      let saveResults = await sfConn.rest(`/services/data/v${apiVersion}/composite/sobjects`, {method: "PATCH", body});
+      for (let saveResult of saveResults || []) {
+        if (!saveResult.success) {
+          errors.push(...(saveResult.errors || []).map(e => e.message));
+        }
+      }
+    }
+    if (errors.length > 0) {
+      throw new Error(Array.from(new Set(errors)).join(", "));
+    }
+    if (this.runningTestId == runningTestId) {
+      this.runningTestId = null;
+      this.testStatus = "Tests Aborted";
+    }
+    this.didUpdate();
+  }
+  async checkTestRunEnded() {
+    let runningTestId = this.runningTestId;
+    try {
+      let result = await sfConn.rest(`/services/data/v${apiVersion}/query/?q=${encodeURIComponent(`SELECT Status FROM AsyncApexJob WHERE Id = '${runningTestId}'`)}`, {});
+      let status = result && result.records && result.records[0] && result.records[0].Status;
+      if (this.runningTestId != runningTestId) {
+        return;
+      }
+      if (status && ["Completed", "Aborted", "Failed"].includes(status)) {
+        this.runningTestId = null;
+        this.testStatus = "Tests " + status;
+        this.didUpdate();
+      } else if (!this.testRunCheckTimer) {
+        // the last TestResult event can arrive before the job is marked as completed
+        this.testRunCheckTimer = setTimeout(() => {
+          this.testRunCheckTimer = null;
+          if (this.runningTestId == runningTestId) {
+            this.checkTestRunEnded();
+          }
+        }, 10000);
+      }
+    } catch (error) {
+      console.error(error);
+    }
   }
   async queryLogsAndJobs(vm) {
     let logs = new RecordTable();
@@ -690,10 +750,8 @@ class Model extends ApexAutocompleteModel {
     // Investigate if we can use the IntersectionObserver API here instead, once it is available.
     this.tableModel.viewportChange();
     this.tableJobModel.viewportChange();
-    if (this.testStatus != "PENDING") {
-      this.tableTestModel.viewportChange();
-      this.tableCoverageModel.viewportChange();
-    }
+    this.tableTestModel.viewportChange();
+    this.tableCoverageModel.viewportChange();
   }
   getHistory() {
     let historyMap = new Map();
@@ -966,7 +1024,8 @@ class App extends React.Component {
   }
   onTabSelect(e) {
     e.preventDefault();
-    this.setState({selectedTabId: e.target.tabIndex});
+    // a table filled while its tab was hidden has an empty viewport: recalculate once visible
+    this.setState({selectedTabId: e.target.tabIndex}, () => this.props.model.recalculateSize());
   }
   onClick(){
     let {model} = this.props;
@@ -976,10 +1035,10 @@ class App extends React.Component {
     if (model && model.tableJobModel) {
       model.tableJobModel.onClick();
     }
-    if (model && model.testStatus != "PENDING" && model.tableTestModel) {
+    if (model && model.tableTestModel) {
       model.tableTestModel.onClick();
     }
-    if (model && model.testStatus != "PENDING" && model.tableCoverageModel) {
+    if (model && model.tableCoverageModel) {
       model.tableCoverageModel.onClick();
     }
   }
@@ -1083,18 +1142,10 @@ class App extends React.Component {
       model.confirmPopup = {
         text: "Are you sure you want to cancel running tests?",
         onYes: () => {
-          sfConn.rest(`/services/data/v${apiVersion}/query/?q=SELECT+Id,+ExtendedStatus,+Status+FROM+ApexTestQueueItem+WHERE+Status+!=+'Completed'+AND+ParentJobId+=+'${model.runningTestId}'`, {}).then(result => {
-            let composite = {"compositeRequest": result.records.map((r, i) => ({"method": "POST",
-              "url": `/services/data/v${apiVersion}/sobjects/ApexTestQueueItem/${r.Id}`,
-              "referenceId": `cancelTest${i}`,
-              "body": {"Status": "Aborted"}
-            }))};
-            sfConn.rest(`/services/data/v${apiVersion}/composite`, {method: "POST", body: composite, headers: {"Content-Type": "application/json"}}).then(() => {
-              model.runningTestId = null;
-              model.didUpdate();
-            });
-          }).catch(error => {
+          model.cancelTests().catch(error => {
             console.error(error);
+            model.testStatus = "Cancel of tests failed: " + (error && error.message ? error.message : error);
+            model.didUpdate();
           });
         }
       };
@@ -1119,19 +1170,19 @@ class App extends React.Component {
           model.testStatus = "RUNNING";
           model.didUpdate();
         }).catch(error => {
+          console.error(error);
+          model.testStatus = (error && error.message) || String(error);
+          model.didUpdate();
           if (error.message && error.message.startsWith("ALREADY_IN_PROCESS")) {
-            model.testStatus = error.message;
             let qry = "SELECT Id, JobType, Status FROM AsyncApexJob WHERE JobType = 'TestRequest' and status IN ('Processing', 'Holding', 'Preparing')";
             sfConn.rest(`/services/data/v${apiVersion}/query/?q=${encodeURIComponent(qry)}`, {}).then(result => {
               if (result && result.records && result.records.length > 0) {
-                model.runningTestId = result;
+                model.runningTestId = result.records[0].Id;
                 model.testStatus = "RUNNING";
                 model.didUpdate();
               }
-            });
+            }).catch(err => console.error(err));
           }
-          console.error(error);
-          model.didUpdate();
         });
         model.didUpdate();
       }
