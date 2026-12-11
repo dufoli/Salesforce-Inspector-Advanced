@@ -1,6 +1,7 @@
 # Release Notes
 ## Version 1.44
 
+- Data Import: a network error or an expired session during an import marks the batch rows as Failed and releases the page instead of leaving it busy; the "leave page" confirmation is active again for the next imports of the session; a column mapped or skipped by hand is no longer reset when object descriptions finish loading; pasted JSON accepts a single object and records without `attributes`, keeps `0` values instead of setting the field to null, quotes values as CSV, and shows an error instead of failing silently on invalid input
 - Debug logs: the popup "Enable Logs", Apex Runner and Apex Code share the same trace flag handling. An active trace flag lasting long enough is kept; otherwise the trace flag of the user is extended (or created) with the debug level and the duration of the options. Apex Runner now uses the "Debug Log Debug Level" option instead of always `SFDC_DevConsole`, and shows an error instead of polling for logs when the trace flag cannot be set
 - Org launcher: on first opening, the list also suggests the orgs you are logged in to, not only the orgs having settings in the extension
 - Log viewer: the body of an Apex class is loaded once per log, selecting it again no longer queries it

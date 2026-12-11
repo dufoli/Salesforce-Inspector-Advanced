@@ -171,7 +171,13 @@ class Model {
     }
     let json = this.guessFormat(text.trim());
     if (this.dataFormat == "json") {
-      text = this.getDataFromJson(json);
+      try {
+        text = this.getDataFromJson(json);
+      } catch (e) {
+        this.dataError = "Error: " + e.message;
+        this.updateResult(null);
+        return;
+      }
     }
     let csvSeparator = ",";
     if (localStorage.getItem("csvSeparator")) {
@@ -236,33 +242,42 @@ class Model {
   }
 
   getDataFromJson(json) {
-    let csv;
-    let fields = ["_"].concat(Object.keys(json[0]));
-    fields = fields.filter(field => field != "attributes");
+    let records = Array.isArray(json) ? json : [json];
+    if (records.length == 0 || !records.every(row => row && typeof row == "object" && !Array.isArray(row))) {
+      throw new Error("JSON data must be an object or an array of objects");
+    }
+    let fields = [];
+    for (let row of records) {
+      for (let fieldName of Object.keys(row)) {
+        if (fieldName != "attributes" && !fields.includes(fieldName)) {
+          fields.push(fieldName);
+        }
+      }
+    }
+    let firstAttributes = records[0].attributes;
+    let sobject = firstAttributes && typeof firstAttributes == "object" ? firstAttributes.type : null;
+    if (sobject) {
+      fields.unshift("_");
+    }
 
     let separator = ",";
     if (localStorage.getItem("csvSeparator")) {
       separator = localStorage.getItem("csvSeparator");
     }
 
-    let sobject = json[0]["attributes"]["type"];
-    if (sobject) {
-      csv = json.map((row) => fields.map((fieldName) => {
-        let value = fieldName == "_" ? sobject : row[fieldName];
-        if (typeof value == "number" && isNaN(value)) {
-          return undefined; // Skip NaN values
-        }
-        if (typeof value == "boolean" || (value && typeof value !== "object")) {
-          return fieldName == "_" ? `"[${sobject}]"` : JSON.stringify(value);
-        }
-        //null undefined NaN
-        return undefined;
-      }).join(separator));
-      fields = fields.map(str => `"${str}"`);
-      csv.unshift(fields.join(separator));
-      csv = csv.join("\r\n");
-    }
-    return csv;
+    let quote = text => "\"" + String(text).split("\"").join("\"\"") + "\"";
+    let csv = records.map(row => fields.map(fieldName => {
+      if (fieldName == "_") {
+        return quote(`[${sobject}]`);
+      }
+      let value = row[fieldName];
+      if (value === null || value === undefined || typeof value == "object" || (typeof value == "number" && isNaN(value))) {
+        return ""; // null, undefined, NaN and nested objects (relationships) are not imported
+      }
+      return quote(value);
+    }).join(separator));
+    csv.unshift(fields.map(quote).join(separator));
+    return csv.join("\r\n");
   }
 
   copyOptions() {
@@ -734,8 +749,8 @@ class Model {
       return;
     }
     this.importData.importTable.header = this.importData.importTable.header.map(c => {
-      if (!c) {
-        return c;
+      if (!c || c.manuallyMapped) {
+        return c; // Never override a mapping or skip chosen by the user
       }
       c.setColumnValue(this.guessColumn(c.columnOriginalValue));
       return c;
@@ -749,9 +764,11 @@ class Model {
       columnIndex: index,
       columnValue: column.trim(),
       columnOriginalValue: column,
+      manuallyMapped: false,
       columnIgnore() { return columnVm.columnValue.startsWith("_"); },
       columnSkip() {
         columnVm.columnValue = "_" + columnVm.columnValue;
+        columnVm.manuallyMapped = true;
       },
       setColumnValue(colval) {
         columnVm.columnValue = colval;
@@ -1324,6 +1341,7 @@ class Model {
         });
       }
     } else {
+      let batchReleased = false;
       this.spinFor(soapImport(sfConn, this.apiType, importAction, importArgs, soapHeaders).then(results => {
         for (let i = 0; i < results.length; i++) {
           let result = results[i];
@@ -1356,12 +1374,25 @@ class Model {
           this.isProcessingQueue = false;
         }
       }).then(() => {
+        batchReleased = true;
         this.activeBatches--;
         this.updateResult(this.importData.importTable);
         this.executeBatch();
       }).catch(error => {
+        // Network error, session expired, abort, or exception while starting the next batch
         console.error("Unexpected exception", error);
+        let errorText = error && error.message ? error.message : String(error);
+        for (let row of batchRows) {
+          if (row[statusColumnIndex] == "Processing") {
+            row[statusColumnIndex] = "Failed";
+            row[errorColumnIndex] = errorText;
+          }
+        }
+        if (!batchReleased) {
+          this.activeBatches = Math.max(0, this.activeBatches - 1);
+        }
         this.isProcessingQueue = false;
+        this.updateResult(this.importData.importTable);
       }));
     }
   }
@@ -1562,6 +1593,7 @@ class App extends React.Component {
       }
     } else if (this.unloadListener) {
       removeEventListener("beforeunload", this.unloadListener);
+      this.unloadListener = null;
     }
   }
   render() {
@@ -1754,6 +1786,7 @@ class ColumnMapper extends React.Component {
   onColumnValueChange(e) {
     let {model, column} = this.props;
     column.setColumnValue(e.target.value);
+    column.manuallyMapped = true;
     model.didUpdate();
   }
   onColumnSkipClick(e) {
