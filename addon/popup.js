@@ -3297,6 +3297,10 @@ function isSalesforceId(value) {
   if (value.startsWith("000")) {
     return false;
   }
+  // Reserved 6th char: rejects 15/18 char sobject names such as "ContentDocument" in /lightning/r/<SObject>/<Id>/view
+  if (value[5] != "0") {
+    return false;
+  }
   if (/^[a-zA-Z0-9]{18}$/.test(value)) {
     let checksum = "";
     for (let chunk = 0; chunk < 3; chunk++) {

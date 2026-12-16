@@ -1,6 +1,7 @@
 # Release Notes
 ## Version 1.44
 
+- Popup: the record of a Lightning page whose object name has 15 characters (e.g. `/lightning/r/ContentDocument/069.../view`) is detected again, instead of the object name being taken for its Id
 - Apex Runner: long scripts (whose encoded text exceeds the URL limit) are executed with the SOAP Apex API instead of failing; "Delete all logs" lists all the logs, not only the first 2000; a favorite saved without a label is no longer cut at its first `:`; log sizes are no longer altered by the results filter
 - Apex Runner tests: "Stop Unit Tests" really aborts the queued test classes (all of them, not only the first 25) and shows an error when it fails; a run already in progress is followed correctly; the end of a run is detected so "Run All Unit Tests" is available again; a run that cannot start shows its error instead of keeping the button disabled; the Coverage and Tests tabs are displayed when selected, without running tests first
 - Apex Runner: Ctrl+Enter in the AI prompt no longer runs the script; a loop of executions can be stopped ("Stop loop") and running again replaces the loop instead of adding a second one; loading object descriptions (autocomplete) no longer starts extra log polling; the trace flag is set before the script runs so its log is the one opened; a failed log polling (handshake, expired session) shows an error instead of "Polling logs"; a failed jobs query no longer clears the logs

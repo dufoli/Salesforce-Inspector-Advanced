@@ -15,6 +15,7 @@ export async function popupTest(test) {
   assertEquals(null, getRecordId(new URL("https://na1.salesforce.com/home/home.jsp"))); // no ID
   assertEquals(null, getRecordId(new URL("https://na1.salesforce.com/foofoofoofoofoo"))); // 15 character non-ID
   assertEquals("001", getRecordId(new URL("https://na1.salesforce.com/001/o"))); // record home
+  assertEquals("069Tx00000hXx2AIAS", getRecordId(new URL("https://mydomain.lightning.force.com/lightning/r/ContentDocument/069Tx00000hXx2AIAS/view"))); // 15 char sobject name before the ID
   assertEquals("001i0000007BlV0AAK", getRecordId(new URL("https://na1.salesforce.com/001i0000007BlV0AAK?id=a37E0000000DV1c"))); // prefer standard
   // Visualforce
   assertEquals("001i0000007BlV0", getRecordId(new URL("https://na1.visual.force.com/apex/VfPage?id=001i0000007BlV0"))); // visualforce
