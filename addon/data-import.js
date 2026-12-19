@@ -1,5 +1,5 @@
 /* global React ReactDOM */
-import {sfConn, apiVersion} from "./inspector.js";
+import {sfConn, apiVersion, isAccessError} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {csvParse} from "./csv-parse.js";
@@ -420,6 +420,20 @@ class Model {
 
   importTypeError() {
     let importType = this.importType;
+    let {globalStatus, error} = this.describeInfo.describeGlobal(this.apiType == "Tooling");
+    if (globalStatus == "loadfailed") {
+      // Explain why the object list is empty instead of reporting every object as unknown
+      let detail = error?.message ? " (" + error.message + ")" : "";
+      if (!isAccessError(error)) {
+        return "Error: Failed to load the object list" + detail;
+      }
+      return this.apiType == "Tooling"
+        ? "Error: No access to the Tooling API objects" + detail + ", choose the Enterprise or Bulk API"
+        : "Error: No access to the object list" + detail;
+    }
+    if (globalStatus != "ready") {
+      return ""; // still loading: don't flag the object as unknown yet
+    }
     if (!this.sobjectList().some(s => s.toLowerCase() == importType.toLowerCase())) {
       return "Error: Unknown object";
     }

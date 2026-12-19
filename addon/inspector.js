@@ -244,6 +244,7 @@ export let sfConn = {
       if (logErrors) { console.error("Received error response from Salesforce REST API", xhr); }
       let err = new Error();
       err.name = "SalesforceRestError";
+      err.status = xhr.status; // used by isAccessError
       err.detail = xhr.response;
       if (Array.isArray(err.detail)) {
         err.message = err.detail.map(err => `${err.errorCode}: ${err.message}${err.fields && err.fields.length > 0 ? ` [${err.fields.join(", ")}]` : ""}`).join("\n");
@@ -380,6 +381,7 @@ export let sfConn = {
       console.error("Received error response from Salesforce SOAP API", xhr);
       let err = new Error();
       err.name = "SalesforceSoapError";
+      err.status = xhr.status; // used by isAccessError
       err.detail = xhr.response;
       try {
         err.message = xhr.response.querySelector("faultstring").textContent;
@@ -397,6 +399,43 @@ export let sfConn = {
   },
 
 };
+
+// Salesforce error codes meaning the current user is not allowed to use an object, a feature or an API
+// (missing permission such as View Setup and Configuration, feature not enabled in the org, API restricted...)
+const accessErrorCodes = new Set([
+  "INSUFFICIENT_ACCESS",
+  "INSUFFICIENT_ACCESS_OR_READONLY",
+  "INVALID_TYPE", // object not visible to the user (e.g. Tooling objects without View Setup)
+  "API_DISABLED_FOR_ORG",
+  "API_CURRENTLY_DISABLED",
+  "FUNCTIONALITY_NOT_ENABLED",
+  "NOT_AVAILABLE"
+]);
+
+/**
+ * Whether an error thrown by sfConn.rest or sfConn.soap means the current user has no access to the object/feature
+ * (as opposed to a network error, an expired session or a bad request), so the UI can hide what the user can't use.
+ * @param {Error} err error thrown by sfConn.rest / sfConn.soap
+ * @returns {boolean}
+ */
+export function isAccessError(err) {
+  if (!err || (err.name != "SalesforceRestError" && err.name != "SalesforceSoapError")) {
+    return false; // network error, expired session (Unauthorized), abort...
+  }
+  if (err.status == 403) {
+    return true;
+  }
+  // REST: [{errorCode, message}]
+  if (Array.isArray(err.detail)) {
+    return err.detail.some(detail => accessErrorCodes.has(detail.errorCode));
+  }
+  // SOAP: <faultcode>sf:INSUFFICIENT_ACCESS</faultcode>
+  if (err.detail instanceof Document) {
+    let faultCode = err.detail.querySelector("faultcode")?.textContent || "";
+    return accessErrorCodes.has(faultCode.replace(/^.*:/, ""));
+  }
+  return false;
+}
 
 // Creates an additional connection, e.g. to copy data to another org, while sfConn stays the connection of the current page.
 // Call getSession(sfHost) on it before use: it reuses an OAuth token stored for that org, or the session cookie if the user is logged in to it.

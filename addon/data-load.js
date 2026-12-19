@@ -71,8 +71,10 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
           apiDescribes.sobjects.set(sobjectDescribe.name.toLowerCase(), {global: sobjectDescribe, sobject: {sobjectStatus: "pending", sobjectDescribe: null}});
         }
         didUpdate();
-      }, () => {
+      }, err => {
         apiDescribes.global.globalStatus = "loadfailed";
+        // Kept so pages can explain the failure, e.g. isAccessError(err) when the user has no access to the API
+        apiDescribes.global.error = err;
         didUpdate();
       });
       spinFor(apiDescribes.global.promise);
@@ -90,6 +92,7 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
     //    "loadfailed": Downloading of describe info for the api failed
     //    "ready": Describe info is available
     // - globalDescribe: contains a DescribeGlobalResult if it has been loaded
+    // - error: the error thrown by the API call when globalStatus is "loadfailed"
     describeGlobal(useToolingApi) {
       return getGlobal(useToolingApi).global;
     },

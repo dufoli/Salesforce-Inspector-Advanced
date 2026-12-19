@@ -1,5 +1,5 @@
 /* global React ReactDOM */
-import {sfConn, apiVersion, sessionError} from "./inspector.js";
+import {sfConn, apiVersion, sessionError, isAccessError} from "./inspector.js";
 import {queryActiveTraceFlags, enableTraceFlag, deleteTraceFlags} from "./trace-flag.js";
 import {getAllFieldSetupLinks} from "./setup-links.js";
 import {setupLinks} from "./links.js";
@@ -2091,14 +2091,15 @@ class UserDetails extends React.PureComponent {
     this.clickCloneUser = this.clickCloneUser.bind(this);
     this.toggleDebugAura = this.toggleDebugAura.bind(this);
     this.disableDebugLog = this.disableDebugLog.bind(this);
-    this.state = {activeTraceFlags: [], debugLogBusy: false};
+    // traceFlagAccess: false once the trace flags query fails (e.g. user without access to TraceFlag), to hide the debug log button
+    this.state = {activeTraceFlags: [], debugLogBusy: false, traceFlagAccess: true};
   }
   componentDidMount() {
     this.loadActiveTraceFlags();
   }
   componentDidUpdate(prevProps) {
     if (prevProps.user?.Id !== this.props.user?.Id) {
-      this.setState({activeTraceFlags: []});
+      this.setState({activeTraceFlags: [], traceFlagAccess: true});
       this.loadActiveTraceFlags();
     }
   }
@@ -2115,6 +2116,11 @@ class UserDetails extends React.PureComponent {
       }
     } catch (e) {
       console.error("Failed to load trace flags", e);
+      // No access to TraceFlag (missing permission/restriction): the debug log button can't work, hide it.
+      // Other errors (network, expired session) keep the button so the user can retry.
+      if (isAccessError(e) && this.props.user?.Id === userId) {
+        this.setState({activeTraceFlags: [], traceFlagAccess: false});
+      }
     }
   }
   // Runs a trace flag change returning the active trace flags after it; reloads them only when it fails
@@ -2471,7 +2477,7 @@ class UserDetails extends React.PureComponent {
   render() {
     let {user, linkTarget} = this.props;
     let debugAuraLabel = user.UserPreferencesUserDebugModePref ? "Disable" : "Enable";
-    let {activeTraceFlags, debugLogBusy} = this.state;
+    let {activeTraceFlags, debugLogBusy, traceFlagAccess} = this.state;
     let activeTraceFlag = activeTraceFlags[0];
     let debugLogButton = activeTraceFlag
       ? {id: "disableDebugLog", onClick: this.disableDebugLog, label: "Disable Logs", title: "Disable user debug log (" + activeTraceFlag.LogType + " / " + (activeTraceFlag.DebugLevel?.DeveloperName || activeTraceFlag.DebugLevelId) + ", expires " + new Date(activeTraceFlag.ExpirationDate).toLocaleString() + ")"}
@@ -2527,7 +2533,7 @@ class UserDetails extends React.PureComponent {
           h("a", {href: this.getUserDetailLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral"}, "Details"), //identity
           h("a", {href: this.getUserPsetLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission sets"}, "PSet"), //block_visitor or key or privately_shared or reset_password or unlock or user_role
           h("a", {href: this.getUserPsetGroupLink(user.Id), target: linkTarget, className: "slds-button slds-button_neutral", title: "Show / assign user's permission set groups"}, "PSetG"), //buyer_group_qualifier or groups
-          h("a", {href: "#", id: debugLogButton.id, disabled: debugLogBusy, onClick: debugLogButton.onClick, className: "slds-button slds-button_neutral", title: debugLogButton.title}, debugLogButton.label), //bug
+          traceFlagAccess && h("a", {href: "#", id: debugLogButton.id, disabled: debugLogBusy, onClick: debugLogButton.onClick, className: "slds-button slds-button_neutral", title: debugLogButton.title}, debugLogButton.label), //bug
           h("a", {href: "#", id: "toggleDebugAura", disabled: false, onClick: this.toggleDebugAura, className: "slds-button slds-button_neutral", title: debugAuraLabel + " Aura (LC) debug Mode"}, debugAuraLabel + " LC debug mode")//bug
         ),
         h("div", {ref: "userButtons", className: "user-buttons center small-font top-space"},
