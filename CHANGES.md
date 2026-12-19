@@ -1,6 +1,7 @@
 # Release Notes
 ## Version 1.44
 
+- Users without access to the Organization object (e.g. without View Setup and Configuration): the Org tab of the popup no longer crashes and shows the org Id it knows; the sandbox flag is guessed from the domain and cached instead of querying Organization again on every page; Data Transfer accepts such a target org when its domain is a sandbox one (`--name.sandbox.my.salesforce.com`, `.scratch.`, legacy `--name.csNN.`) and otherwise explains why it cannot check it
 - Popup: the "Enable Logs" / "Disable Logs" user button is hidden when the user has no access to trace flags (e.g. `INVALID_TYPE: sObject type 'TraceFlag' is not supported` without View Setup and Configuration); a network error or an expired session no longer hides it
 - Data Import: when the object list cannot be loaded, the object field shows why (no access to the Tooling API objects for a user without View Setup and Configuration, with a hint to choose the Enterprise or Bulk API, or the Salesforce error) instead of "Unknown object"; "Unknown object" is no longer shown while the list is loading
 - Popup: the record of a Lightning page whose object name has 15 characters (e.g. `/lightning/r/ContentDocument/069.../view`) is detected again, instead of the object name being taken for its Id

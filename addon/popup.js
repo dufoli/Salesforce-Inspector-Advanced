@@ -521,9 +521,15 @@ class App extends React.PureComponent {
   setOrgInfo(sfHost) {
     let orgInfo = JSON.parse(sessionStorage.getItem(sfHost + "_orgInfo"));
     if (orgInfo == null) {
-      sfConn.rest("/services/data/v" + apiVersion + "/query/?q=SELECT+Id,InstanceName,OrganizationType,TimeZoneSidKey+FROM+Organization").then(res => {
+      sfConn.rest("/services/data/v" + apiVersion + "/query/?q=SELECT+Id,InstanceName,OrganizationType,TimeZoneSidKey+FROM+Organization", {logErrors: false}).then(res => {
         orgInfo = res.records[0];
-        sessionStorage.setItem(sfHost + "_orgInfo", JSON.stringify(orgInfo));
+        //never store "undefined": JSON.parse would throw on the next popup opening
+        if (orgInfo) {
+          sessionStorage.setItem(sfHost + "_orgInfo", JSON.stringify(orgInfo));
+        }
+      }).catch(err => {
+        //e.g. a user without access to Organization: the Org tab falls back on what it knows without it
+        console.warn("Could not load the org information", err);
       });
     }
   }
@@ -1993,8 +1999,18 @@ class AllDataBoxOrg extends React.PureComponent {
 
   componentDidMount() {
     let {sfHost} = this.props;
+    let orgInfo = this.getOrgInfo();
+    if (orgInfo.InstanceName) {
+      this.setInstanceStatus(orgInfo.InstanceName, sfHost);
+    }
+  }
+
+  // The Organization record loaded by the popup, or what is known without it: its query is denied to some users,
+  // and may still be running when the tab is opened
+  getOrgInfo() {
+    let {sfHost, contextOrgId} = this.props;
     let orgInfo = JSON.parse(sessionStorage.getItem(sfHost + "_orgInfo"));
-    this.setInstanceStatus(orgInfo.InstanceName, sfHost);
+    return orgInfo || {Id: contextOrgId, InstanceName: localStorage.getItem(sfHost + "_orgInstance")};
   }
 
   contextOrgId(){
@@ -2037,7 +2053,7 @@ class AllDataBoxOrg extends React.PureComponent {
 
   render() {
     let {linkTarget, sfHost} = this.props;
-    let orgInfo = JSON.parse(sessionStorage.getItem(sfHost + "_orgInfo"));
+    let orgInfo = this.getOrgInfo();
     return (
       h("div", {ref: "orgBox", className: "users-box"},
         h("div", {className: "all-data-box-inner"},
@@ -2046,7 +2062,7 @@ class AllDataBoxOrg extends React.PureComponent {
               h("tbody", {},
                 h("tr", {},
                   h("th", {}, h("a", {href: "https://" + sfHost + "/lightning/setup/CompanyProfileInfo/home", title: "Company Information", target: linkTarget}, "Org Id:")),
-                  h("td", {}, orgInfo.Id.substring(0, 15))
+                  h("td", {}, orgInfo.Id ? orgInfo.Id.substring(0, 15) : "")
                 ),
                 h("tr", {},
                   h("th", {}, h("a", {href: "https://status.salesforce.com/instances/" + orgInfo.InstanceName, title: "Instance status", target: linkTarget}, "Instance:")),

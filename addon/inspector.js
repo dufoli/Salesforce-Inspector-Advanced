@@ -117,8 +117,14 @@ export let sfConn = {
           localStorage.setItem(sfHost + "_orgInstance", org.InstanceName);
         }
       } catch (e) {
-        //not blocking: the page loads anyway and the probe is retried on the next getSession
-        console.warn("Could not detect if the org is a sandbox", e);
+        if (isAccessError(e)) {
+          //the user cannot query Organization (e.g. no View Setup and Configuration): guess from the domain and cache it,
+          //so the denied query is not sent again on every page load ("false" only means the production styling, the safe default)
+          localStorage.setItem(sfHost + "_" + IS_SANDBOX, isSandboxHost(this.instanceHostname || sfHost));
+        } else {
+          //not blocking: the page loads anyway and the probe is retried on the next getSession
+          console.warn("Could not detect if the org is a sandbox", e);
+        }
       }
     }
   },
@@ -435,6 +441,18 @@ export function isAccessError(err) {
     return accessErrorCodes.has(faultCode.replace(/^.*:/, ""));
   }
   return false;
+}
+
+/**
+ * Whether a Salesforce host name is the one of a sandbox or a scratch org, for when the Organization object
+ * cannot be queried. Only recognizes the formats reserved to sandboxes, so false also means "unknown".
+ * Enhanced domains: mydomain--sbx.sandbox.my.salesforce.com, mydomain.scratch.my.salesforce.com
+ * Legacy: mydomain--sbx.cs42.my.salesforce.com, mydomain--sbx.my.salesforce.com, cs42.salesforce.com
+ * @param {string} host
+ * @returns {boolean}
+ */
+export function isSandboxHost(host) {
+  return /\.(sandbox|scratch)\.|--[^.]+\.(cs\d+\.)?my\.salesforce\.com$|^cs\d+\./i.test(host || "");
 }
 
 // Creates an additional connection, e.g. to copy data to another org, while sfConn stays the connection of the current page.

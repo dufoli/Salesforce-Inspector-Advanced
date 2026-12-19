@@ -1,5 +1,5 @@
 /* global React ReactDOM */
-import {sfConn, apiVersion, createConnection} from "./inspector.js";
+import {sfConn, apiVersion, createConnection, isAccessError, isSandboxHost} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {DescribeInfo, copyToClipboard} from "./data-load.js";
@@ -532,17 +532,30 @@ class Model {
     if (!conn.sessionId) {
       throw new Error(`No session found for ${host}. Log in to this org in this browser, then try again.`);
     }
-    let orgResult;
+    let org;
     try {
-      orgResult = await conn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id, Name, IsSandbox FROM Organization"));
+      let orgResult = await conn.rest("/services/data/v" + apiVersion + "/query/?q=" + encodeURIComponent("SELECT Id, Name, IsSandbox FROM Organization"), {logErrors: false});
+      org = orgResult.records[0];
     } catch (err) {
       if (err.name == "Unauthorized") {
         // Usually an expired OAuth token (External Client App), which getSession reuses without checking it
         throw new Error(`The session of ${host} has expired (${err.message}). Open Salesforce Inspector on this org to log in again, then try again.`);
       }
-      throw err;
+      if (!isAccessError(err)) {
+        throw err;
+      }
+      // The target user cannot query Organization (e.g. no View Setup and Configuration): the org Id and name come from
+      // getUserInfo, and the sandbox check from the domain, which only recognizes the formats reserved to sandboxes
+      let userInfo = await conn.getUserInfo();
+      let targetHost = conn.instanceHostname || host;
+      org = {Id: userInfo.organizationId, Name: userInfo.organizationName, IsSandbox: isSandboxHost(targetHost)};
+      if (!org.IsSandbox) {
+        throw new Error(`Cannot check that ${org.Name} (${host}) is a sandbox: the user has no access to the Organization object and ${targetHost} is not a sandbox domain. The data transfer only writes to sandboxes.`);
+      }
     }
-    let org = orgResult.records[0];
+    if (!org) {
+      throw new Error(`Cannot read the organization of ${host}.`);
+    }
     if (this.sourceOrgId && org.Id.substring(0, 15) == this.sourceOrgId.substring(0, 15)) {
       throw new Error("The target org is the current org, choose a sandbox.");
     }
